@@ -34,7 +34,7 @@ jobs:
         uses: android-actions/setup-android@v4
 
       - name: Install Android SDK packages
-        run: sdkmanager --install "platform-tools" "platforms;android-36" "build-tools;36.0.0"
+        run: sdkmanager --install "platform-tools" "platforms;android-36" "platforms;android-37" "build-tools;36.0.0"
 
       - name: Set up Gradle and cache dependencies
         uses: gradle/actions/setup-gradle@v6
@@ -42,12 +42,20 @@ jobs:
           gradle-version: '8.13'
 
       - name: Build debug APK
-        run: gradle --no-daemon --stacktrace :app:assembleDebug
+        run: gradle --no-daemon --stacktrace :app:assembleDebug :demo:assembleDebug
 
       - name: Upload debug APK
         uses: actions/upload-artifact@v6
         with:
           name: musictrimmer-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload demo APK
+        uses: actions/upload-artifact@v6
+        with:
+          name: app-demo-debug-apk
+          path: demo/build/outputs/apk/debug/demo-debug.apk
           if-no-files-found: error
           retention-days: 14

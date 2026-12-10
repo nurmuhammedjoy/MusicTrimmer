@@ -11,8 +11,14 @@ dependencyResolutionManagement {
     repositories {
         google()
         mavenCentral()
+        maven("https://jitpack.io") {
+            content {
+                includeGroupByRegex("com\\.github\\.MetrolistGroup(\\..*)?")
+            }
+        }
     }
 }
 
 rootProject.name = "MusicTrimmer"
 include(":app")
+include(":demo")

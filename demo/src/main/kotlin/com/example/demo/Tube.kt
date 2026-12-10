@@ -1,0 +1,71 @@
+package com.example.demo
+
+import android.util.Log
+import com.metrolist.innertubex.InnerTube
+import com.metrolist.innertubex.InnerTubeLogEvent
+import com.metrolist.innertubex.InnerTubeLogger
+import com.metrolist.innertubex.cipher.YouTubeCipherService
+import com.metrolist.innertubex.extraction.AudioQuality
+import com.metrolist.innertubex.extraction.ContentHints
+import com.metrolist.innertubex.extraction.ExtractedStream
+import com.metrolist.innertubex.extraction.InnerTubeExtractor
+import com.metrolist.innertubex.extraction.StreamResolveException
+import com.metrolist.innertubex.extraction.YtConfigParserImpl
+import com.metrolist.innertubex.extraction.generateClientPlaybackNonce
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.okhttp.OkHttp
+import io.ktor.client.plugins.HttpTimeout
+import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
+import io.ktor.serialization.kotlinx.json.json
+import kotlinx.serialization.json.Json
+
+object Tube {
+    private val logger = InnerTubeLogger { event: InnerTubeLogEvent ->
+        // Library messages and details can contain signed URLs or other sensitive data.
+        Log.d("InnerTube", "${event.level} ${event.tag}")
+    }
+
+    private val http = HttpClient(OkHttp) {
+        followRedirects = false
+        install(HttpTimeout) {
+            requestTimeoutMillis = 60_000
+            connectTimeoutMillis = 10_000
+        }
+        install(ContentNegotiation) { json(Json { ignoreUnknownKeys = true }) }
+    }
+    private val tube = InnerTube(http, logger = logger)
+    private val cipher = YouTubeCipherService(http, logger = logger)
+    private val config = YtConfigParserImpl(http, tube, logger = logger, cipherService = cipher)
+    private val extractor = InnerTubeExtractor(config, cipher, tube, logger = logger)
+
+    fun parseVideoId(input: String): String {
+        val value = input.trim()
+        val id = when {
+            Regex("^[A-Za-z0-9_-]{11}$").matches(value) -> value
+            else -> Regex("^(?:https?://)?(?:www\\.)?(?:youtube\\.com/watch\\?v=|youtu\\.be/)([A-Za-z0-9_-]{11})(?:[&#?/].*)?$")
+                .matchEntire(value)?.groupValues?.get(1)
+        }
+        return id ?: throw IllegalArgumentException("Enter an 11-character video id or YouTube URL")
+    }
+
+    suspend fun resolve(videoId: String): ExtractedStream {
+        val stream = try {
+            extractor.extract(
+                videoId = videoId,
+                hints = ContentHints(),
+                excludedClients = emptySet(),
+                audioQuality = AudioQuality.HIGH,
+                clientPlaybackNonce = generateClientPlaybackNonce(),
+            ) ?: error("No stream returned")
+        } catch (exception: StreamResolveException) {
+            val attempts = exception.diagnostics?.attempts.orEmpty().take(3)
+                .joinToString(separator = "\n") { "${it.clientName}: ${it.outcome}" }
+            val detail = if (attempts.isEmpty()) "" else "\n$attempts"
+            throw IllegalStateException("${exception.reason}$detail", exception)
+        }
+        if (!stream.audioUrl.startsWith("https://")) {
+            throw IllegalStateException("Unsupported audio URL scheme: ${stream.audioUrl.substringBefore(':')}")
+        }
+        return stream
+    }
+}
