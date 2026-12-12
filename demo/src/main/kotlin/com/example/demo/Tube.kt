@@ -12,6 +12,9 @@ import com.metrolist.innertubex.extraction.InnerTubeExtractor
 import com.metrolist.innertubex.extraction.StreamResolveException
 import com.metrolist.innertubex.extraction.YtConfigParserImpl
 import com.metrolist.innertubex.extraction.generateClientPlaybackNonce
+import com.metrolist.innertubex.pages.SearchFilter
+import com.metrolist.innertubex.pages.SongItem
+import com.metrolist.innertubex.pages.searchPage
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.okhttp.OkHttp
 import io.ktor.client.plugins.HttpTimeout
@@ -38,6 +41,19 @@ object Tube {
     private val config = YtConfigParserImpl(http, tube, logger = logger, cipherService = cipher)
     private val extractor = InnerTubeExtractor(config, cipher, tube, logger = logger)
 
+    // sabr:// needs a transport, HLS needs a manifest parser, and IOS/VR clients need
+    // ranged requests. A plain GET can only save one direct file, so exclude the rest.
+    private val directOnly = ContentHints().withStreamCapabilities(
+        allowHls = false,
+        allowSabr = false,
+        allowBoundedRange = false,
+    )
+
+    suspend fun search(query: String): List<SongItem> =
+        tube.searchPage(query, SearchFilter.SONGS).items
+            .filterIsInstance<SongItem>()
+            .distinctBy { it.id } // LazyColumn keys must be unique or it crashes
+
     fun parseVideoId(input: String): String {
         val value = input.trim()
         val id = when {
@@ -52,7 +68,7 @@ object Tube {
         val stream = try {
             extractor.extract(
                 videoId = videoId,
-                hints = ContentHints(),
+                hints = directOnly,
                 excludedClients = emptySet(),
                 audioQuality = AudioQuality.HIGH,
                 clientPlaybackNonce = generateClientPlaybackNonce(),
