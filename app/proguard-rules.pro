@@ -1,0 +1,3 @@
+-keep class com.metrolist.** { *; }
+-keep class meow.nyx.quackjs.** { *; }
+-dontwarn org.slf4j.**
