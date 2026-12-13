@@ -6,6 +6,8 @@
 
     <application
         android:label="MusicTrimmer"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher"
         android:theme="@style/App">
         <activity
             android:name=".MainActivity"
