@@ -33,7 +33,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.StrokeCap
@@ -46,6 +45,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.metrolist.innertubex.pages.SongItem
 import kotlinx.coroutines.Dispatchers
@@ -53,7 +53,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.net.URL
-import kotlin.math.abs
 import kotlin.math.roundToInt
 
 private val Bg @Composable get() = MaterialTheme.colorScheme.background
@@ -220,26 +219,35 @@ private fun App() {
             }
             song?.let { s ->
                 val length = s.durationSeconds ?: 600
+                // 24dp card - 10dp padding = 14dp for everything inside.
+                val inner = RoundedCornerShape(14.dp)
                 Column(Modifier.padding(8.dp).clip(RoundedCornerShape(24.dp)).background(Card).padding(10.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Box(
-                            Modifier.clickable {
+                            Modifier.clip(inner).clickable {
                                 paused = !paused
                                 box.player?.playWhenReady = !paused
                             },
                             Alignment.Center,
                         ) {
-                            Cover(s.thumbnail)
+                            Cover(s.thumbnail, 14.dp)
+                            // Scrim keeps the icon readable on busy artwork.
+                            Box(Modifier.matchParentSize().background(Color.Black.copy(alpha = 0.35f)))
                             Icon(if (paused) R.drawable.ic_play else R.drawable.ic_pause, "Play or pause", Color.White)
                         }
-                        Column(Modifier.weight(1f).padding(start = 12.dp)) {
+                        Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
                             Line(s.title, Color.White)
                             Line("${time(start)} – ${time(end)}", Muted)
                         }
-                        IconButton({ trimming = !trimming }) { Icon(R.drawable.ic_cut, "Trim", if (trimming) Accent else Color.White) }
-                        FilledIconButton({
-                            if (Store.folder(context) == null) picker.launch(null) else startDownload()
-                        }) { Icon(R.drawable.ic_download, "Download", MaterialTheme.colorScheme.onPrimary) }
+                        FilledTonalIconButton({ trimming = !trimming }, Modifier.size(48.dp), shape = inner) {
+                            Icon(R.drawable.ic_cut, "Trim", if (trimming) Accent else Color.White)
+                        }
+                        Spacer(Modifier.width(6.dp))
+                        FilledIconButton(
+                            { if (Store.folder(context) == null) picker.launch(null) else startDownload() },
+                            Modifier.size(48.dp),
+                            shape = inner,
+                        ) { Icon(R.drawable.ic_download, "Download", MaterialTheme.colorScheme.onPrimary) }
                     }
                     if (trimming) {
                         Trimmer(s.id.hashCode(), length, start, end, position, { a, b ->
@@ -303,32 +311,25 @@ private fun Line(text: String, color: Color) =
     Text(text, color = color, maxLines = 1, overflow = TextOverflow.Ellipsis)
 
 @Composable
-private fun Cover(url: String?) {
+private fun Cover(url: String?, radius: Dp = 8.dp) {
     val image by produceState<ImageBitmap?>(null, url) {
         value = withContext(Dispatchers.IO) {
             runCatching { URL(url).openStream().use { BitmapFactory.decodeStream(it)?.asImageBitmap() } }.getOrNull()
         }
     }
-    val shape = Modifier.size(52.dp).clip(RoundedCornerShape(8.dp))
+    val shape = Modifier.size(52.dp).clip(RoundedCornerShape(radius))
     image?.let { Image(it, null, shape, contentScale = ContentScale.Crop) } ?: Box(shape.background(Chip))
 }
 
-/** Fixed random-looking height (0..1) for bar [i] of one song, so it never repeats or flickers. */
+/** Fixed random-looking value (0..1) for bar [i] of one song. */
 private fun noise(seed: Int, i: Int): Float {
     var x = i * 374761393 + seed * 668265263
     x = (x xor (x ushr 13)) * 1274126177
     return ((x xor (x ushr 16)) and 1023) / 1023f
 }
 
-/** Eases between random points [every] bars apart, giving gradual rises and falls. */
-private fun curve(seed: Int, i: Int, every: Int): Float {
-    val t = (i % every) / every.toFloat()
-    val a = noise(seed, i / every)
-    return a + (noise(seed, i / every + 1) - a) * t * t * (3 - 2 * t)
-}
-
 /**
- * The whole song is on screen. Drag a side grip to move that edge, drag inside to move the clip,
+ * The whole song is on screen. Drag a handle to move that edge, drag inside to move the clip,
  * or tap elsewhere to jump there. Bars are decorative.
  */
 @Composable
@@ -339,8 +340,10 @@ private fun Trimmer(seed: Int, length: Int, start: Int, end: Int, position: Int,
     val done by rememberUpdatedState(onDone)
     val accent = Accent
     val grip = MaterialTheme.colorScheme.onPrimary
-    val idle = Muted.copy(alpha = 0.35f)
+    val surface = Card
+    val idle = Muted.copy(alpha = 0.3f)
     val shortest = minOf(5, length)
+    val handle = 16.dp
 
     fun setStart(sec: Int) = change(sec.coerceIn(0, maxOf(0, to - shortest)), to)
     fun setEnd(sec: Int) = change(from, sec.coerceIn(minOf(length, from + shortest), length))
@@ -351,14 +354,16 @@ private fun Trimmer(seed: Int, length: Int, start: Int, end: Int, position: Int,
     }
 
     Canvas(
-        Modifier.fillMaxWidth().padding(top = 10.dp).height(52.dp).pointerInput(length) {
+        Modifier.fillMaxWidth().padding(top = 10.dp).height(56.dp).pointerInput(length) {
             awaitEachGesture {
                 val down = awaitFirstDown()
                 down.consume()
-                val width = size.width.toFloat()
+                // The timeline is inset by one handle on each side.
+                val inset = handle.toPx()
+                val width = size.width - 2 * inset
                 val a = from.toFloat() / length * width
                 val b = to.toFloat() / length * width
-                val x = down.position.x
+                val x = down.position.x - inset
                 // Narrow clips keep their middle free for moving.
                 val inner = minOf(24.dp.toPx(), (b - a) / 3)
                 val outer = 32.dp.toPx()
@@ -381,37 +386,41 @@ private fun Trimmer(seed: Int, length: Int, start: Int, end: Int, position: Int,
                 apply(x)
                 horizontalDrag(down.id) {
                     it.consume()
-                    apply(it.position.x)
+                    apply(it.position.x - inset)
                 }
                 done()
             }
         },
     ) {
-        val width = size.width
+        val inset = handle.toPx()
+        val width = size.width - 2 * inset
         val height = size.height
-        val a = start.toFloat() / length * width
-        val b = end.toFloat() / length * width
-        val gap = 4.dp.toPx()
-        val bars = (width / gap).toInt()
+        val a = inset + start.toFloat() / length * width
+        val b = inset + end.toFloat() / length * width
+        val now = inset + position.toFloat() / length * width
+        val line = 3.dp.toPx()
+
+        // One solid frame: accent block, then the middle painted back to the card color.
+        drawRoundRect(accent, Offset(a - inset, 0f), Size(b - a + 2 * inset, height), CornerRadius(14.dp.toPx()))
+        drawRoundRect(surface, Offset(a, line), Size(b - a, height - 2 * line), CornerRadius(4.dp.toPx()))
+
+        // Fewer, thicker bars with uneven heights.
+        val bars = (width / 6.dp.toPx()).toInt()
         for (i in 0 until bars) {
-            val x = (i + 0.5f) * width / bars
-            // Long swells, shorter ripples, a little grain, and a fade at both ends of the song.
-            val level = 0.6f * curve(seed, i, 14) + 0.3f * curve(seed + 1, i, 5) + 0.1f * noise(seed + 2, i)
-            val fade = minOf(1f, (i + 1) / 8f, (bars - i) / 8f)
-            val h = height * (0.08f + 0.8f * level * level * (3 - 2 * level) * fade)
+            val x = inset + (i + 0.5f) * width / bars
+            val level = 0.5f * noise(seed, i) + 0.25f * noise(seed, i - 1) + 0.25f * noise(seed + 1, i / 6)
+            val h = height * (0.1f + 0.6f * level)
             val color = when {
                 x < a || x > b -> idle
-                x <= position.toFloat() / length * width -> accent
+                x <= now -> accent
                 else -> Color.White
             }
-            drawLine(color, Offset(x, (height - h) / 2), Offset(x, (height + h) / 2), 2.dp.toPx(), StrokeCap.Round)
+            drawLine(color, Offset(x, (height - h) / 2), Offset(x, (height + h) / 2), 3.dp.toPx(), StrokeCap.Round)
         }
-        drawRoundRect(accent, Offset(a, 0f), Size(b - a, height), CornerRadius(8.dp.toPx()), Stroke(2.dp.toPx()))
-        listOf(a, b).forEach { x ->
-            val w = 14.dp.toPx()
-            val left = (x - w / 2).coerceIn(0f, width - w)
-            drawRoundRect(accent, Offset(left, height * 0.25f), Size(w, height * 0.5f), CornerRadius(w / 2))
-            drawLine(grip, Offset(left + w / 2, height * 0.4f), Offset(left + w / 2, height * 0.6f), 2.dp.toPx(), StrokeCap.Round)
+
+        // Grip marks on the two handles.
+        listOf(a - inset / 2, b + inset / 2).forEach { x ->
+            drawLine(grip, Offset(x, height * 0.36f), Offset(x, height * 0.64f), line, StrokeCap.Round)
         }
     }
 }
