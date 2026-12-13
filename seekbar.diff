@@ -1,0 +1,56 @@
+diff --git a/app/src/main/kotlin/com/example/musictrimmer/MiniPlayer.kt b/app/src/main/kotlin/com/example/musictrimmer/MiniPlayer.kt
+index 602e960..940eb87 100644
+--- a/app/src/main/kotlin/com/example/musictrimmer/MiniPlayer.kt
++++ b/app/src/main/kotlin/com/example/musictrimmer/MiniPlayer.kt
+@@ -3,12 +3,15 @@ package com.example.musictrimmer
+ import android.content.Context
+ import android.net.Uri
+ import android.widget.Toast
++import androidx.compose.foundation.background
+ import androidx.compose.foundation.layout.*
++import androidx.compose.foundation.shape.CircleShape
+ import androidx.compose.foundation.shape.RoundedCornerShape
+ import androidx.compose.material3.*
+ import androidx.compose.runtime.*
+ import androidx.compose.ui.Alignment
+ import androidx.compose.ui.Modifier
++import androidx.compose.ui.draw.clip
+ import androidx.compose.ui.res.painterResource
+ import androidx.compose.ui.text.style.TextOverflow
+ import androidx.compose.ui.unit.dp
+@@ -100,6 +103,7 @@ class ClipPlayer(context: Context) {
+     private fun toast(text: String) = Toast.makeText(app, text, Toast.LENGTH_SHORT).show()
+ }
+ 
++@OptIn(ExperimentalMaterial3Api::class)
+ @Composable
+ fun MiniPlayer(player: ClipPlayer) {
+     val clip = player.item ?: return
+@@ -138,14 +142,24 @@ fun MiniPlayer(player: ClipPlayer) {
+                     Icon(painterResource(R.drawable.ic_close), "Close player")
+                 }
+             }
++            val end = player.duration.toFloat()
++            val at = shown.toFloat().coerceIn(0f, end)
++            // A slim bar and small dot: the default tall handle crowds the cover above.
+             Slider(
+-                value = shown.toFloat().coerceIn(0f, player.duration.toFloat()),
++                value = at,
+                 onValueChange = { scrub = it },
++                modifier = Modifier.padding(start = 4.dp, top = 8.dp, end = 4.dp).height(32.dp),
+                 onValueChangeFinished = {
+                     scrub?.let { player.seekTo(it.toLong()) }
+                     scrub = null
+                 },
+-                valueRange = 0f..player.duration.toFloat(),
++                valueRange = 0f..end,
++                thumb = { Box(Modifier.size(14.dp).background(colors.primary, CircleShape)) },
++                track = {
++                    Box(Modifier.fillMaxWidth().height(4.dp).clip(CircleShape).background(colors.outlineVariant)) {
++                        Box(Modifier.fillMaxWidth(at / end).fillMaxHeight().background(colors.primary))
++                    }
++                },
+             )
+         }
+     }
+

@@ -144,20 +144,23 @@ fun MiniPlayer(player: ClipPlayer) {
             }
             val end = player.duration.toFloat()
             val at = shown.toFloat().coerceIn(0f, end)
+            val sliderState = remember(clip.id, end) { SliderState(value = at, valueRange = 0f..end) }
+            LaunchedEffect(at) {
+                if (scrub == null) sliderState.value = at
+            }
             // A slim bar and small dot: the default tall handle crowds the cover above.
             Slider(
-                value = at,
+                state = sliderState,
                 onValueChange = { scrub = it },
                 modifier = Modifier.padding(start = 4.dp, top = 8.dp, end = 4.dp).height(32.dp),
                 onValueChangeFinished = {
                     scrub?.let { player.seekTo(it.toLong()) }
                     scrub = null
                 },
-                valueRange = 0f..end,
-                thumb = { Box(Modifier.size(14.dp).background(colors.primary, CircleShape)) },
-                track = {
+                thumb = { _ -> Box(Modifier.size(14.dp).background(colors.primary, CircleShape)) },
+                track = { state ->
                     Box(Modifier.fillMaxWidth().height(4.dp).clip(CircleShape).background(colors.outlineVariant)) {
-                        Box(Modifier.fillMaxWidth(at / end).fillMaxHeight().background(colors.primary))
+                        Box(Modifier.fillMaxWidth(state.value / end).fillMaxHeight().background(colors.primary))
                     }
                 },
             )
