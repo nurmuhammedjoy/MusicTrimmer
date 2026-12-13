@@ -1,10 +1,12 @@
 package com.example.musictrimmer
 
+import android.app.ActivityOptions
 import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.text.format.Formatter
+import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -32,18 +34,22 @@ fun Downloads(list: LazyListState, modifier: Modifier, onFolder: () -> Unit, onF
     val colors = MaterialTheme.colorScheme
     val items = Store.items
     Column(modifier) {
-        Row(Modifier.fillMaxWidth().padding(20.dp, 16.dp, 8.dp, 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text("Downloads", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-                val saved = items.filter { it.uri.isNotEmpty() }
-                val bytes = saved.sumOf { it.size }
-                Text(
-                    "${saved.size} saved" + if (bytes > 0) " • ${Formatter.formatShortFileSize(context, bytes)}" else "",
-                    color = colors.onSurfaceVariant,
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-            }
-            IconButton(onFolder) { Glyph(R.drawable.ic_folder, "Change folder") }
+        Column(Modifier.fillMaxWidth().padding(20.dp, 16.dp, 20.dp, 4.dp)) {
+            Text("Downloads", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+            val saved = items.filter { it.uri.isNotEmpty() }
+            val bytes = saved.sumOf { it.size }
+            Text(
+                (if (saved.size == 1) "1 clip" else "${saved.size} clips") +
+                    if (bytes > 0) " • ${Formatter.formatShortFileSize(context, bytes)}" else "",
+                color = colors.onSurfaceVariant,
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            AssistChip(
+                onClick = onFolder,
+                label = { Text(Store.folderName.ifEmpty { "Choose folder" }, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                modifier = Modifier.padding(top = 4.dp),
+                leadingIcon = { Glyph(R.drawable.ic_folder, "Save folder") },
+            )
         }
         if (items.isEmpty()) {
             Column(Modifier.fillMaxSize(), Arrangement.Center, Alignment.CenterHorizontally) {
@@ -64,13 +70,17 @@ fun Downloads(list: LazyListState, modifier: Modifier, onFolder: () -> Unit, onF
         LazyColumn(state = list, contentPadding = PaddingValues(12.dp, 0.dp, 12.dp, 12.dp)) {
             groups.forEach { (title, rows) ->
                 if (rows.isEmpty()) return@forEach
-                item(key = title) {
-                    Text(
-                        title,
-                        Modifier.animateItem().padding(8.dp, 14.dp, 8.dp, 8.dp),
-                        color = colors.primary,
-                        style = MaterialTheme.typography.labelLarge,
-                    )
+                // A lone "Saved" header only repeats the page title.
+                if (title != "Saved" || rows.size < items.size) item(key = title) {
+                    Row(
+                        Modifier.animateItem().fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(title, Modifier.weight(1f), color = colors.primary, style = MaterialTheme.typography.labelLarge)
+                        if (title == "Needs attention" && rows.size > 1) {
+                            TextButton({ rows.forEach { Store.remove(context, it) } }) { Text("Clear all") }
+                        }
+                    }
                 }
                 items(rows, key = { it.id }) { Clip(it, Modifier.animateItem().padding(bottom = 8.dp)) }
             }
@@ -86,11 +96,11 @@ private fun Clip(item: Item, modifier: Modifier) {
     var confirm by remember { mutableStateOf(false) }
     val saved = !item.active && !item.failed
     Surface(
-        modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).clickable(enabled = saved) { open(context, item) },
-        shape = RoundedCornerShape(20.dp),
+        modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).clickable(enabled = saved) { open(context, item) },
+        shape = RoundedCornerShape(22.dp),
         color = colors.surfaceContainerHigh,
     ) {
-        Column(Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
+        Column(Modifier.padding(10.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(contentAlignment = Alignment.Center) {
                     Cover(item.thumb, 12.dp)
@@ -193,8 +203,18 @@ private fun open(c: Context, item: Item) {
     val view = Intent(Intent.ACTION_VIEW)
         .setDataAndType(Uri.parse(item.uri), "audio/*")
         .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-    runCatching { c.startActivity(view) }
+    val readable = runCatching { c.contentResolver.openFileDescriptor(Uri.parse(item.uri), "r")!!.close() }.isSuccess
+    if (!readable) toast(c, "File not found. It may have been moved or deleted.")
+    else runCatching { launchStill(c, view) }.onFailure { toast(c, "No app can play this file") }
 }
+
+/** Starts a system sheet with no window transition, so the app behind it stays where it is. */
+private fun launchStill(c: Context, intent: Intent) = c.startActivity(
+    intent.addFlags(Intent.FLAG_ACTIVITY_NO_ANIMATION),
+    ActivityOptions.makeCustomAnimation(c, 0, 0).toBundle(),
+)
+
+private fun toast(c: Context, text: String) = Toast.makeText(c, text, Toast.LENGTH_SHORT).show()
 
 private fun share(c: Context, item: Item) {
     val uri = Uri.parse(item.uri)
@@ -203,5 +223,6 @@ private fun share(c: Context, item: Item) {
         .putExtra(Intent.EXTRA_STREAM, uri)
         .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
     send.clipData = ClipData.newRawUri(item.name, uri)
-    runCatching { c.startActivity(Intent.createChooser(send, "Share clip")) }
+    runCatching { launchStill(c, Intent.createChooser(send, "Share clip")) }
 }
+

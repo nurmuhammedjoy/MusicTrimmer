@@ -7,6 +7,9 @@ import android.provider.DocumentsContract
 import android.widget.Toast
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import com.metrolist.innertubex.extraction.ExtractedStream
 import com.metrolist.innertubex.pages.SongItem
 import io.github.yuroyami.kiteaudio.codec.AudioDecoder
@@ -49,6 +52,19 @@ object Store {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var loaded = false
 
+    /** Shown on the Downloads page; empty until a folder is picked. */
+    var folderName by mutableStateOf("")
+        private set
+
+    private fun readFolderName(c: Context) {
+        val tree = folder(c) ?: return
+        folderName = runCatching {
+            val doc = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
+            val column = arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+            c.contentResolver.query(doc, column, null, null, null)!!.use { it.moveToFirst(); it.getString(0) }
+        }.getOrDefault("Selected folder")
+    }
+
     private fun prefs(c: Context) = c.getSharedPreferences("store", 0)
     fun folder(c: Context): Uri? = prefs(c).getString("tree", null)?.let(Uri::parse)
 
@@ -56,11 +72,13 @@ object Store {
         val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
         runCatching { c.contentResolver.takePersistableUriPermission(uri, flags) }
         prefs(c).edit().putString("tree", uri.toString()).apply()
+        readFolderName(c)
     }
 
     fun load(c: Context) {
         if (loaded) return
         loaded = true
+        readFolderName(c)
         prefs(c).getString("done", "")!!.lines().forEach {
             val p = it.split('\t')
             // 4 columns is the old format; those rows still load.
@@ -380,3 +398,4 @@ object Store {
     private const val MIN_RANGE_CHUNK_BYTES = 1024 * 1024L
     private val CONTENT_RANGE = Regex("bytes (\\d+)-(\\d+)/(\\d+)", RegexOption.IGNORE_CASE)
 }
+

@@ -103,6 +103,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun App() {
     val context = LocalContext.current
@@ -216,7 +217,7 @@ private fun App() {
         }
     }
 
-    Column(Modifier.fillMaxSize().statusBarsPadding()) {
+    Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.statusBarsIgnoringVisibility)) {
         if (page == 0) {
             TextField(
                 query,
@@ -315,7 +316,7 @@ private fun App() {
         } else {
             Downloads(downloadList, Modifier.weight(1f), { picker.launch(null) }) { page = 0 }
         }
-        NavigationBar(containerColor = Bar) {
+        NavigationBar(containerColor = Bar, windowInsets = WindowInsets.navigationBarsIgnoringVisibility) {
             listOf("Search" to R.drawable.ic_search, "Downloads" to R.drawable.ic_download).forEachIndexed { i, (label, icon) ->
                 NavigationBarItem(
                     selected = page == i,
@@ -454,4 +455,5 @@ private fun Trimmer(seed: Int, length: Int, start: Int, end: Int, position: Int,
         }
     }
 }
+
 
