@@ -10,6 +10,9 @@ Search for a song, pick a part, save it. Really simple and fast.
 
 ### Preview 
 
+![Preview 1](preview/preview1.jpg)
+![Preview 2](preview/preview2.jpg)
+![Preview 3](preview/preview3.jpg)
 
 
 ### Contribution
