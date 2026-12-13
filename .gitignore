@@ -1,0 +1,7 @@
+# Android and Gradle generated files
+**/build/
+/.gradle/
+/local.properties
+
+# Downloaded archive copies
+*.zip
