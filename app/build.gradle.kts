@@ -46,4 +46,5 @@ dependencies {
     implementation("io.ktor:ktor-client-content-negotiation:3.6.2")
     implementation("io.ktor:ktor-serialization-kotlinx-json:3.6.2")
     implementation("com.github.MetrolistGroup.innertubex:innertubex-android:v0.14.0")
+    implementation("io.github.yuroyami:kiteaudio-codec:0.4.0")
 }

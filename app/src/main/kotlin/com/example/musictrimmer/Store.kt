@@ -2,18 +2,18 @@ package com.example.musictrimmer
 
 import android.content.Context
 import android.content.Intent
-import android.media.MediaCodec
-import android.media.MediaExtractor
-import android.media.MediaFormat
-import android.media.MediaMuxer
 import android.net.Uri
-import android.os.Build
 import android.provider.DocumentsContract
 import android.widget.Toast
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import com.metrolist.innertubex.extraction.ExtractedStream
 import com.metrolist.innertubex.pages.SongItem
+import io.github.yuroyami.kiteaudio.codec.AudioDecoder
+import io.github.yuroyami.kiteaudio.codec.AudioKodec
+import io.github.yuroyami.kiteaudio.codec.EncodeTarget
+import io.github.yuroyami.kiteaudio.core.AudioFormat
+import io.github.yuroyami.kiteaudio.core.PcmSource
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -30,7 +30,6 @@ import java.io.File
 import java.io.RandomAccessFile
 import java.net.HttpURLConnection
 import java.net.URL
-import java.nio.ByteBuffer
 import java.util.concurrent.atomic.AtomicLong
 
 data class Item(
@@ -151,14 +150,14 @@ object Store {
                     downloadAudio(stream, source, ::report)
                     ensureActive()
                     withContext(Dispatchers.Main) { update { it.copy(state = "Saving") } }
-                    val webm = trim(source, cut, start * 1_000_000L, end * 1_000_000L)
+                    trim(source, cut, start * 1_000_000L, end * 1_000_000L)
                     ensureActive()
                     val parent = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
                     val target = DocumentsContract.createDocument(
                         c.contentResolver,
                         parent,
-                        if (webm) "audio/webm" else "audio/mp4",
-                        "$name (${start}-${end}s).${if (webm) "webm" else "m4a"}",
+                        "audio/mpeg",
+                        "$name (${start}-${end}s).mp3",
                     ) ?: error("Folder refused the file")
                     try {
                         c.contentResolver.openOutputStream(target)!!.use { out -> cut.inputStream().use { it.copyTo(out) } }
@@ -318,45 +317,62 @@ object Store {
         }
     }
 
-    /** Copies the chosen part without re-encoding. Returns true if the output is WebM. */
-    private fun trim(source: File, out: File, startUs: Long, endUs: Long): Boolean {
-        val extractor = MediaExtractor()
-        var muxer: MediaMuxer? = null
-        try {
-            extractor.setDataSource(source.path)
-            val index = (0 until extractor.trackCount).first {
-                extractor.getTrackFormat(it).getString(MediaFormat.KEY_MIME)!!.startsWith("audio/")
+    /** Decodes the selected range and encodes it as MP3. */
+    private fun trim(source: File, out: File, startUs: Long, endUs: Long) {
+        val bytes = source.readBytes()
+        AudioKodec.open(bytes).use { decoder ->
+            val pcm = TrimmedPcmSource(decoder, startUs, endUs)
+            check(pcm.frameCount > 0) { "Selected range contains no audio" }
+            out.writeBytes(AudioKodec.encode(pcm, EncodeTarget.mp3(bitrate = 128_000)))
+        }
+    }
+
+    private class TrimmedPcmSource(
+        private val decoder: AudioDecoder,
+        startUs: Long,
+        endUs: Long,
+    ) : PcmSource {
+        override val format: AudioFormat = decoder.format
+        private val firstFrame = startUs * format.sampleRate / 1_000_000L
+        private val lastFrame = minOf(
+            endUs * format.sampleRate / 1_000_000L,
+            decoder.durationFrames ?: Long.MAX_VALUE,
+        )
+        override val frameCount: Long = (lastFrame - firstFrame).coerceAtLeast(0)
+        private var framesRead = 0L
+        private var block = decoder.run { seek(firstFrame); nextFrame() }
+        private var blockOffset = 0
+
+        init {
+            require(format.channels in 1..2) { "MP3 output supports mono or stereo audio" }
+            require(format.sampleRate in setOf(32_000, 44_100, 48_000)) {
+                "MP3 output does not support ${format.sampleRate} Hz audio"
             }
-            val format = extractor.getTrackFormat(index)
-            val mime = format.getString(MediaFormat.KEY_MIME)
-            val webm = mime == MediaFormat.MIMETYPE_AUDIO_OPUS || mime == MediaFormat.MIMETYPE_AUDIO_VORBIS
-            if (mime == MediaFormat.MIMETYPE_AUDIO_OPUS && Build.VERSION.SDK_INT < 29) error("Opus needs Android 10+")
-            val m = MediaMuxer(
-                out.path,
-                if (webm) MediaMuxer.OutputFormat.MUXER_OUTPUT_WEBM else MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4,
-            )
-            muxer = m
-            val track = m.addTrack(format)
-            m.start()
-            extractor.selectTrack(index)
-            extractor.seekTo(startUs, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
-            val buffer = ByteBuffer.allocate(1 shl 20)
-            val info = MediaCodec.BufferInfo()
-            var first = -1L
-            while (true) {
-                val size = extractor.readSampleData(buffer, 0)
-                val t = extractor.sampleTime
-                if (size < 0 || t > endUs) break
-                if (first < 0) first = t
-                info.set(0, size, t - first, MediaCodec.BUFFER_FLAG_KEY_FRAME)
-                m.writeSampleData(track, buffer, info)
-                extractor.advance()
+        }
+
+        override fun read(into: FloatArray, offset: Int, frames: Int): Int {
+            val wanted = minOf(frames.toLong(), frameCount - framesRead).toInt()
+            var written = 0
+            while (written < wanted) {
+                val current = block ?: break
+                if (blockOffset >= current.frameCount) {
+                    block = decoder.nextFrame()
+                    blockOffset = 0
+                    continue
+                }
+                val count = minOf(wanted - written, current.frameCount - blockOffset)
+                val channels = format.channels
+                current.samples.copyInto(
+                    into,
+                    offset + written * channels,
+                    blockOffset * channels,
+                    (blockOffset + count) * channels,
+                )
+                blockOffset += count
+                written += count
             }
-            m.stop()
-            return webm
-        } finally {
-            muxer?.release()
-            extractor.release()
+            framesRead += written
+            return written
         }
     }
 

@@ -78,8 +78,8 @@ internal object DownloadNotifications {
             .setOngoing(item.active)
             .setAutoCancel(!item.active)
             .setProgress(
-                if (item.active || percent != null) 100 else 0,
-                (percent ?: 0).coerceIn(0, 100),
+                if (item.active) 100 else 0,
+                if (item.active) (percent ?: 0).coerceIn(0, 100) else 0,
                 item.active && percent == null,
             )
             .build()
