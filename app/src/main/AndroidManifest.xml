@@ -6,6 +6,7 @@
 
     <application
         android:label="MusicTrimmer"
+        android:extractNativeLibs="true"
         android:theme="@style/App">
         <activity
             android:name=".MainActivity"

@@ -12,6 +12,9 @@ import android.provider.DocumentsContract
 import android.widget.Toast
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
+import com.yausername.aria2c.Aria2c
+import com.yausername.youtubedl_android.YoutubeDL
+import com.yausername.youtubedl_android.YoutubeDLRequest
 import com.metrolist.innertubex.pages.SongItem
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -22,8 +25,6 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.net.HttpURLConnection
-import java.net.URL
 import java.nio.ByteBuffer
 
 data class Item(
@@ -82,6 +83,7 @@ object Store {
     /** Removes the row, stopping the download if it is still running. */
     fun remove(c: Context, item: Item) {
         jobs.remove(item.id)?.cancel()
+        YoutubeDL.getInstance().destroyProcessById(item.id.toString())
         items.removeAll { it.id == item.id }
         DownloadNotifications.cancel(c, item.id)
         DownloadProgressService.refresh(c)
@@ -121,47 +123,35 @@ object Store {
             }
         }
         jobs[id] = scope.launch {
-            val source = File(c.cacheDir, "$id.src")
+            val work = File(c.cacheDir, id.toString())
             val cut = File(c.cacheDir, "$id.cut")
             try {
-                val stream = Tube.resolve(songId)
                 update { it.copy(state = "Downloading") }
                 val uri = withContext(Dispatchers.IO) {
-                    val conn = URL(stream.audioUrl).openConnection() as HttpURLConnection
-                    try {
-                        stream.headers.forEach { (k, v) -> conn.setRequestProperty(k, v) }
-                        conn.connectTimeout = 15_000
-                        conn.readTimeout = 30_000
-                        if (conn.responseCode !in 200..299) error("HTTP ${conn.responseCode}")
-                        val size = conn.contentLengthLong
-                        var total = 0L
-                        var shown = 0
-                        conn.inputStream.use { input ->
-                            source.outputStream().use { out ->
-                                val buffer = ByteArray(65536)
-                                while (true) {
-                                    ensureActive()
-                                    val n = input.read(buffer)
-                                    if (n < 0) break
-                                    out.write(buffer, 0, n)
-                                    total += n
-                                    val percent = if (size > 0) (total * 100 / size).toInt() else 0
-                                    if (percent != shown) {
-                                        shown = percent
-                                        withContext(Dispatchers.Main) {
-                                            progress[id] = percent / 100f
-                                            items.firstOrNull { it.id == id }?.let {
-                                                DownloadNotifications.update(c, it, percent)
-                                            }
-                                        }
-                                    }
-                                }
+                    ensureActive()
+                    work.mkdirs()
+                    YoutubeDL.getInstance().init(c)
+                    Aria2c.getInstance().init(c)
+                    val sourceTemplate = File(work, "audio.%(ext)s").absolutePath
+                    val request = YoutubeDLRequest("https://www.youtube.com/watch?v=$songId")
+                        .addOption("--no-playlist")
+                        .addOption("--no-mtime")
+                        .addOption("--downloader", "libaria2c.so")
+                        .addOption("--downloader-args", "aria2c:-x 8 -s 8 -k 1M")
+                        .addOption("-f", "bestaudio")
+                        .addOption("-o", sourceTemplate)
+                    YoutubeDL.getInstance().execute(request, id.toString()) { percent, _, _ ->
+                        val value = percent.coerceIn(0f, 100f)
+                        scope.launch(Dispatchers.Main) {
+                            progress[id] = value / 100f
+                            items.firstOrNull { it.id == id }?.let {
+                                DownloadNotifications.update(c, it, value.toInt())
                             }
                         }
-                        if (size > 0 && total != size) error("Connection dropped")
-                    } finally {
-                        conn.disconnect()
                     }
+                    ensureActive()
+                    val source = work.listFiles()?.firstOrNull { it.isFile && it.name.startsWith("audio.") }
+                        ?: error("yt-dlp did not create an audio file")
                     withContext(Dispatchers.Main) { update { it.copy(state = "Saving") } }
                     val webm = trim(source, cut, start * 1_000_000L, end * 1_000_000L)
                     ensureActive()
@@ -192,7 +182,7 @@ object Store {
             } finally {
                 progress.remove(id)
                 jobs.remove(id)
-                source.delete()
+                work.deleteRecursively()
                 cut.delete()
                 DownloadProgressService.refresh(c)
             }
