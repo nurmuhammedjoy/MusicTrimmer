@@ -16,6 +16,7 @@ import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -33,6 +34,8 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -45,18 +48,19 @@ import java.net.URL
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-private val Bg = Color(0xFF212328)
-private val Chip = Color(0xFF2C3036)
-private val Card = Color(0xFF4A100D)
-private val Playing = Color(0xFFADD2FF)
-private val Yellow = Color(0xFFFFD600)
+private val Bg = Color(0xFF101116)
+private val Bar = Color(0xFF17181F)
+private val Chip = Color(0xFF1D1F27)
+private val Card = Color(0xFF252733)
+private val Muted = Color(0xFF9498A8)
+private val Accent = Color(0xFF8B7CFF)
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         Store.load(this)
         setContent {
-            MaterialTheme(darkColorScheme(background = Bg, surface = Bg, primary = Color.White, onPrimary = Color.Black)) {
+            MaterialTheme(darkColorScheme(background = Bg, surface = Bg, primary = Accent, onPrimary = Color.White, secondaryContainer = Accent.copy(alpha = 0.22f))) {
                 Surface { App() }
             }
         }
@@ -130,24 +134,24 @@ private fun App() {
     }
 
     Column(Modifier.fillMaxSize().safeDrawingPadding()) {
-        Row(Modifier.padding(16.dp, 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf("Search", "Downloads").forEachIndexed { i, label ->
-                Text(
-                    label,
-                    Modifier.clip(RoundedCornerShape(10.dp)).background(if (page == i) Color.White else Chip)
-                        .clickable { page = i }.padding(18.dp, 10.dp),
-                    color = if (page == i) Color.Black else Color.White,
-                )
-            }
+        Row(Modifier.fillMaxWidth().padding(20.dp, 12.dp, 8.dp, 8.dp).height(48.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                if (page == 0) "MusicTrimmer" else "Downloads",
+                Modifier.weight(1f),
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.Bold,
+            )
+            if (page == 1) IconButton({ picker.launch(null) }) { Icon(R.drawable.ic_folder, "Change folder", Muted) }
         }
         if (page == 0) {
             TextField(
                 query,
                 { query = it },
                 Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-                placeholder = { Text("Search…") },
+                placeholder = { Text("Search songs", color = Muted) },
+                leadingIcon = { Icon(R.drawable.ic_search, null, Muted) },
                 singleLine = true,
-                shape = RoundedCornerShape(12.dp),
+                shape = CircleShape,
                 colors = TextFieldDefaults.colors(
                     focusedContainerColor = Chip,
                     unfocusedContainerColor = Chip,
@@ -157,12 +161,12 @@ private fun App() {
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                 keyboardActions = KeyboardActions(onSearch = { search() }),
             )
-            if (message.isNotEmpty()) Text(message, Modifier.padding(16.dp), Color.Gray)
+            if (message.isNotEmpty()) Text(message, Modifier.padding(16.dp), Muted)
             LazyColumn(Modifier.weight(1f)) {
                 items(results, key = { it.id }) { s ->
                     val active = s.id == song?.id
                     Row(
-                        Modifier.fillMaxWidth().background(if (active) Chip else Bg).clickable {
+                        Modifier.fillMaxWidth().padding(horizontal = 8.dp).clip(RoundedCornerShape(16.dp)).background(if (active) Chip else Bg).clickable {
                             focus.clearFocus()
                             if (!active) {
                                 box.release()
@@ -174,16 +178,16 @@ private fun App() {
                                 message = ""
                                 song = s
                             }
-                        }.padding(16.dp, 9.dp),
+                        }.padding(8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Cover(s.thumbnail)
                         Column(Modifier.padding(start = 14.dp)) {
-                            Line(s.title, if (active) Playing else Color.White)
+                            Line(s.title, if (active) Accent else Color.White)
                             Line(
                                 s.artists.joinToString(", ") { it.name } +
                                     (s.durationSeconds?.let { " • ${time(it)}" } ?: ""),
-                                Color.Gray,
+                                Muted,
                             )
                         }
                     }
@@ -191,7 +195,7 @@ private fun App() {
             }
             song?.let { s ->
                 val length = s.durationSeconds ?: 600
-                Column(Modifier.padding(8.dp).clip(RoundedCornerShape(24.dp)).background(Card).padding(14.dp)) {
+                Column(Modifier.padding(8.dp).clip(RoundedCornerShape(24.dp)).background(Card).padding(10.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Box(
                             Modifier.clickable {
@@ -201,16 +205,16 @@ private fun App() {
                             Alignment.Center,
                         ) {
                             Cover(s.thumbnail)
-                            Text(if (paused) "▶" else "❚❚", color = Color.White)
+                            Icon(if (paused) R.drawable.ic_play else R.drawable.ic_pause, "Play or pause", Color.White)
                         }
                         Column(Modifier.weight(1f).padding(start = 12.dp)) {
                             Line(s.title, Color.White)
-                            Line("${time(start)} – ${time(end)}", Color.LightGray)
+                            Line("${time(start)} – ${time(end)}", Muted)
                         }
-                        TextButton({ trimming = !trimming }) { Text("✂", style = MaterialTheme.typography.headlineSmall) }
-                        TextButton({
+                        IconButton({ trimming = !trimming }) { Icon(R.drawable.ic_cut, "Trim", if (trimming) Accent else Color.White) }
+                        FilledIconButton({
                             if (Store.folder(context) == null) picker.launch(null) else startDownload()
-                        }) { Text("✓", style = MaterialTheme.typography.headlineMedium) }
+                        }) { Icon(R.drawable.ic_download, "Download", Color.White) }
                     }
                     if (trimming) {
                         Trimmer(length, start, end, position) { a, b ->
@@ -221,40 +225,53 @@ private fun App() {
                 }
             }
         } else {
-            TextButton({ picker.launch(null) }, Modifier.padding(horizontal = 8.dp)) { Text("Change folder") }
-            if (Store.items.isEmpty()) Text("Nothing downloaded yet", Modifier.padding(16.dp), Color.Gray)
+            if (Store.items.isEmpty()) Text("Nothing downloaded yet", Modifier.padding(16.dp), Muted)
             LazyColumn(Modifier.weight(1f)) {
                 items(Store.items, key = { it.id }) { item ->
                     Row(
-                        Modifier.fillMaxWidth().clickable(enabled = item.uri.isNotEmpty()) {
+                        Modifier.fillMaxWidth().padding(16.dp, 4.dp).clip(RoundedCornerShape(16.dp)).background(Chip).clickable(enabled = item.uri.isNotEmpty()) {
                             val view = Intent(Intent.ACTION_VIEW)
                                 .setDataAndType(Uri.parse(item.uri), "audio/*")
                                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                             runCatching { context.startActivity(view) }
-                        }.padding(16.dp, 10.dp),
+                        }.padding(14.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Column(Modifier.weight(1f)) {
                             Line(item.name, Color.White)
-                            Line("${item.range} • ${item.state}", Color.Gray)
+                            Line("${item.range} • ${item.state}", Muted)
                             val busy = item.state == "Starting" || item.state == "Downloading"
                             if (busy) {
                                 LinearProgressIndicator(
                                     progress = { Store.progress[item.id] ?: 0f },
                                     modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-                                    color = Yellow,
+                                    color = Accent,
                                 )
                             }
                         }
                         if (item.state == "Saved" || item.state.startsWith("Failed")) {
-                            TextButton({ Store.remove(context, item) }) { Text("✕") }
+                            IconButton({ Store.remove(context, item) }) { Icon(R.drawable.ic_close, "Remove", Muted) }
                         }
                     }
                 }
             }
         }
+        NavigationBar(containerColor = Bar) {
+            listOf("Search" to R.drawable.ic_search, "Downloads" to R.drawable.ic_download).forEachIndexed { i, (label, icon) ->
+                NavigationBarItem(
+                    selected = page == i,
+                    onClick = { page = i },
+                    icon = { Icon(icon, null, if (page == i) Accent else Muted) },
+                    label = { Text(label) },
+                )
+            }
+        }
     }
 }
+
+@Composable
+private fun Icon(id: Int, label: String?, tint: Color) =
+    androidx.compose.material3.Icon(painterResource(id), label, tint = tint)
 
 @Composable
 private fun Line(text: String, color: Color) =
@@ -271,7 +288,7 @@ private fun Cover(url: String?) {
     image?.let { Image(it, null, shape, contentScale = ContentScale.Crop) } ?: Box(shape.background(Chip))
 }
 
-/** Whole song as bars; drag either yellow handle. Bar heights are decorative. */
+/** Whole song as bars; drag either handle. Bar heights are decorative. */
 @Composable
 private fun Trimmer(length: Int, start: Int, end: Int, position: Int, onChange: (Int, Int) -> Unit) {
     val from by rememberUpdatedState(start)
@@ -307,7 +324,7 @@ private fun Trimmer(length: Int, start: Int, end: Int, position: Int, onChange: 
         }
         listOf(start, end).forEach {
             val x = it.toFloat() / length * size.width
-            drawLine(Yellow, Offset(x, 0f), Offset(x, size.height), 4.dp.toPx(), StrokeCap.Round)
+            drawLine(Accent, Offset(x, 0f), Offset(x, size.height), 4.dp.toPx(), StrokeCap.Round)
         }
     }
 }
