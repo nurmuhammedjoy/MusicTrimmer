@@ -112,6 +112,7 @@ private fun App() {
     var query by remember { mutableStateOf("") }
     var results by remember { mutableStateOf(emptyList<SongItem>()) }
     var message by remember { mutableStateOf("Search for a song") }
+    var homeLoading by remember { mutableStateOf(true) }
     var song by remember { mutableStateOf<SongItem?>(null) }
     var trimming by remember { mutableStateOf(false) }
     var start by remember { mutableIntStateOf(0) }
@@ -173,6 +174,8 @@ private fun App() {
             throw e
         } catch (e: Exception) {
             // Leave the search prompt alone when the home feed fails.
+        } finally {
+            homeLoading = false
         }
     }
 
@@ -232,9 +235,9 @@ private fun App() {
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                 keyboardActions = KeyboardActions(onSearch = { search() }),
             )
-            if (message.isNotEmpty()) Text(message, Modifier.padding(16.dp), Muted)
+            if (message.isNotEmpty() && !homeLoading) Text(message, Modifier.padding(16.dp), Muted)
             LazyColumn(state = searchList, modifier = Modifier.weight(1f).padding(16.dp, 10.dp, 16.dp, 0.dp).clip(RoundedCornerShape(16.dp))) {
-                if (searching) item {
+                if (searching || (homeLoading && query.isBlank())) item {
                     Box(Modifier.fillParentMaxSize(), Alignment.Center) {
                         CircularProgressIndicator(color = Accent)
                     }

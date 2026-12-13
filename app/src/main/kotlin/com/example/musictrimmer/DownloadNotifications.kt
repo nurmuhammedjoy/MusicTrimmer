@@ -57,7 +57,7 @@ internal object DownloadNotifications {
         val title = item.name.substringAfter(" - ", item.name)
         val detail = when {
             item.failed -> "Download failed: ${item.state.removePrefix("Failed: ").take(80)}"
-            item.state == "Saved" -> "Saved clip • ${item.range}"
+            item.state == "Saved" -> "Download complete • ${item.range}"
             item.state == "Starting" -> "Preparing • ${item.range}"
             item.state == "Saving" -> "Trimming and saving • ${item.range}"
             percent != null -> "${item.range} • $percent%"
@@ -134,6 +134,7 @@ class DownloadProgressService : Service() {
             val item = Store.items.firstOrNull { it.active }
             if (item == null) {
                 context.stopService(Intent(context, DownloadProgressService::class.java))
+                manager(context).cancel(FOREGROUND_NOTIFICATION_ID)
                 return
             }
             val percent = Store.progress[item.id]?.times(100)?.toInt()
