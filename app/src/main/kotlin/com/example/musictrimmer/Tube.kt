@@ -14,6 +14,8 @@ import com.metrolist.innertubex.extraction.YtConfigParserImpl
 import com.metrolist.innertubex.extraction.generateClientPlaybackNonce
 import com.metrolist.innertubex.pages.SearchFilter
 import com.metrolist.innertubex.pages.SongItem
+import com.metrolist.innertubex.pages.charts
+import com.metrolist.innertubex.pages.home
 import com.metrolist.innertubex.pages.searchPage
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.okhttp.OkHttp
@@ -53,6 +55,13 @@ object Tube {
         tube.searchPage(query, SearchFilter.SONGS).items
             .filterIsInstance<SongItem>()
             .distinctBy { it.id } // LazyColumn keys must be unique or it crashes
+
+    /** Home feed songs for the empty state, with charts as a fallback. */
+    suspend fun home(): List<SongItem> {
+        val songs = tube.home().sections.flatMap { it.items }.filterIsInstance<SongItem>()
+        val source = songs.ifEmpty { tube.charts().sections.flatMap { it.items }.filterIsInstance<SongItem>() }
+        return source.distinctBy { it.id }
+    }
 
     fun parseVideoId(input: String): String {
         val value = input.trim()

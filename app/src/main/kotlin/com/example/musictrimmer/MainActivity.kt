@@ -78,6 +78,14 @@ private fun colors(): ColorScheme =
     )
 
 class MainActivity : ComponentActivity() {
+    /** Set by App so the preview stops instead of playing in the background. */
+    var onStopCallback: (() -> Unit)? = null
+
+    override fun onStop() {
+        super.onStop()
+        onStopCallback?.invoke()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         Store.load(this)
@@ -106,8 +114,18 @@ private fun App() {
     var end by remember { mutableIntStateOf(30) }
     var position by remember { mutableIntStateOf(0) }
     var paused by remember { mutableStateOf(false) }
+    var searching by remember { mutableStateOf(false) }
     val box = remember { PlayerBox(context) }
     DisposableEffect(Unit) { onDispose { box.release() } }
+
+    val activity = context as? MainActivity
+    DisposableEffect(activity) {
+        activity?.onStopCallback = {
+            box.player?.playWhenReady = false
+            paused = true
+        }
+        onDispose { activity?.onStopCallback = null }
+    }
 
     fun startDownload() {
         val s = song ?: return
@@ -120,6 +138,21 @@ private fun App() {
         if (it != null) {
             Store.setFolder(context, it)
             startDownload()
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        // Home feed gives the app something to show before the first search.
+        try {
+            val picks = Tube.home()
+            if (query.isBlank() && picks.isNotEmpty()) {
+                results = picks
+                message = ""
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // Leave the search prompt alone when the home feed fails.
         }
     }
 
@@ -145,7 +178,8 @@ private fun App() {
     fun search() {
         focus.clearFocus()
         if (query.isBlank()) return
-        message = "Searching…"
+        message = ""
+        searching = true
         results = emptyList()
         scope.launch {
             try {
@@ -153,25 +187,29 @@ private fun App() {
                 message = if (results.isEmpty()) "No songs found" else ""
             } catch (e: Exception) {
                 message = "Search failed: ${e.message}"
+            } finally {
+                searching = false
             }
         }
     }
 
     Column(Modifier.fillMaxSize().statusBarsPadding().imePadding()) {
-        Row(Modifier.fillMaxWidth().padding(20.dp, 12.dp, 8.dp, 8.dp).height(48.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                if (page == 0) "MusicTrimmer" else "Downloads",
-                Modifier.weight(1f),
-                style = MaterialTheme.typography.headlineSmall,
-                fontWeight = FontWeight.Bold,
-            )
-            if (page == 1) IconButton({ picker.launch(null) }) { Icon(R.drawable.ic_folder, "Change folder", Muted) }
+        if (page == 1) {
+            Row(Modifier.fillMaxWidth().padding(20.dp, 12.dp, 8.dp, 8.dp).height(48.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "Downloads",
+                    Modifier.weight(1f),
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.Bold,
+                )
+                IconButton({ picker.launch(null) }) { Icon(R.drawable.ic_folder, "Change folder", Muted) }
+            }
         }
         if (page == 0) {
             TextField(
                 query,
                 { query = it },
-                Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                Modifier.fillMaxWidth().padding(start = 16.dp, top = 12.dp, end = 16.dp),
                 placeholder = { Text("Search songs", color = Muted) },
                 leadingIcon = { Icon(R.drawable.ic_search, null, Muted) },
                 singleLine = true,
@@ -187,6 +225,11 @@ private fun App() {
             )
             if (message.isNotEmpty()) Text(message, Modifier.padding(16.dp), Muted)
             LazyColumn(Modifier.weight(1f).padding(16.dp, 10.dp, 16.dp, 0.dp).clip(RoundedCornerShape(16.dp))) {
+                if (searching) item {
+                    Box(Modifier.fillParentMaxSize(), Alignment.Center) {
+                        CircularProgressIndicator(color = Accent)
+                    }
+                }
                 items(results, key = { it.id }) { s ->
                     val active = s.id == song?.id
                     Row(
