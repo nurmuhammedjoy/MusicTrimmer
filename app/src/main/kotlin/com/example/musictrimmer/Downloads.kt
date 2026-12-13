@@ -90,7 +90,7 @@ private fun Clip(item: Item, modifier: Modifier) {
         shape = RoundedCornerShape(20.dp),
         color = colors.surfaceContainerHigh,
     ) {
-        Column(Modifier.padding(10.dp)) {
+        Column(Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(contentAlignment = Alignment.Center) {
                     Cover(item.thumb, 12.dp)

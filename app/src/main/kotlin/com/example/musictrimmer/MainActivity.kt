@@ -216,7 +216,7 @@ private fun App() {
         }
     }
 
-    Column(Modifier.fillMaxSize().statusBarsPadding().imePadding()) {
+    Column(Modifier.fillMaxSize().statusBarsPadding()) {
         if (page == 0) {
             TextField(
                 query,
