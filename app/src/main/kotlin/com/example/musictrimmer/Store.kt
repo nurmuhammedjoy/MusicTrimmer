@@ -9,10 +9,14 @@ import android.media.MediaMuxer
 import android.net.Uri
 import android.os.Build
 import android.provider.DocumentsContract
+import android.widget.Toast
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import com.metrolist.innertubex.pages.SongItem
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
@@ -22,7 +26,13 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.nio.ByteBuffer
 
-data class Item(val id: Long, val name: String, val range: String, val state: String, val uri: String = "")
+data class Item(
+   val id: Long, val name: String, val range: String, val state: String, val uri: String = "",
+    val songId: String = "", val thumb: String = "", val start: Int = 0, val end: Int = 0, val size: Long = 0,
+) {
+    val active get() = state == "Starting" || state == "Downloading" || state == "Saving"
+    val failed get() = state.startsWith("Failed")
+}
 
 fun time(sec: Int) = "%d:%02d".format(sec / 60, sec % 60)
 
@@ -47,36 +57,65 @@ object Store {
         loaded = true
         prefs(c).getString("done", "")!!.lines().forEach {
             val p = it.split('\t')
-            if (p.size == 4) items.add(Item(p[0].toLong(), p[1], p[2], "Saved", p[3]))
+            // 4 columns is the old format; those rows still load.
+            if (p.size >= 4) items.add(
+                Item(
+                    p[0].toLong(), p[1], p[2], p.getOrNull(9) ?: "Saved", p[3],
+                    p.getOrElse(4) { "" }, p.getOrElse(5) { "" },
+                    p.getOrNull(6)?.toIntOrNull() ?: 0, p.getOrNull(7)?.toIntOrNull() ?: 0,
+                    p.getOrNull(8)?.toLongOrNull() ?: 0,
+                ),
+            )
         }
     }
 
+    private val jobs = mutableMapOf<Long, Job>()
+
     private fun persist(c: Context) = prefs(c).edit().putString(
         "done",
-        items.filter { it.uri.isNotEmpty() }.joinToString("\n") { "${it.id}\t${it.name}\t${it.range}\t${it.uri}" },
+        items.filterNot { it.active }.joinToString("\n") {
+            listOf(it.id, it.name, it.range, it.uri, it.songId, it.thumb, it.start, it.end, it.size, it.state)
+                .joinToString("\t") { v -> v.toString().replace('\t', ' ').replace('\n', ' ') }
+        },
     ).apply()
 
+    /** Removes the row, stopping the download if it is still running. */
     fun remove(c: Context, item: Item) {
-        items.remove(item)
+        jobs.remove(item.id)?.cancel()
+        items.removeAll { it.id == item.id }
         persist(c)
     }
 
+    fun deleteFile(c: Context, item: Item) {
+        val ok = runCatching { DocumentsContract.deleteDocument(c.contentResolver, Uri.parse(item.uri)) }.getOrDefault(false)
+        if (ok) remove(c, item) else Toast.makeText(c, "Couldn't delete the file", Toast.LENGTH_SHORT).show()
+    }
+
+    fun retry(c: Context, item: Item) {
+        remove(c, item)
+        begin(c, item.songId, item.name, item.thumb, item.start, item.end)
+    }
+
     fun download(context: Context, song: SongItem, start: Int, end: Int) {
+        val artist = song.artists.joinToString(", ") { it.name }
+        val name = "$artist - ${song.title}".replace(Regex("[\\\\/:*?\"<>|\\t\\n]"), "_").take(100)
+        begin(context, song.id, name, song.thumbnail.orEmpty(), start, end)
+    }
+
+    private fun begin(context: Context, songId: String, name: String, thumb: String, start: Int, end: Int) {
         val c = context.applicationContext
         val tree = folder(c) ?: return
         val id = System.currentTimeMillis()
-        val artist = song.artists.joinToString(", ") { it.name }
-        val name = "$artist - ${song.title}".replace(Regex("[\\\\/:*?\"<>|\\t\\n]"), "_").take(100)
-        items.add(0, Item(id, name, "${time(start)} – ${time(end)}", "Starting"))
+        items.add(0, Item(id, name, "${time(start)} – ${time(end)}", "Starting", "", songId, thumb, start, end))
         fun update(change: (Item) -> Item) {
             val i = items.indexOfFirst { it.id == id }
             if (i >= 0) items[i] = change(items[i])
         }
-        scope.launch {
+        jobs[id] = scope.launch {
             val source = File(c.cacheDir, "$id.src")
             val cut = File(c.cacheDir, "$id.cut")
             try {
-                val stream = Tube.resolve(song.id)
+                val stream = Tube.resolve(songId)
                 update { it.copy(state = "Downloading") }
                 val uri = withContext(Dispatchers.IO) {
                     val conn = URL(stream.audioUrl).openConnection() as HttpURLConnection
@@ -92,6 +131,7 @@ object Store {
                             source.outputStream().use { out ->
                                 val buffer = ByteArray(65536)
                                 while (true) {
+                                    ensureActive()
                                     val n = input.read(buffer)
                                     if (n < 0) break
                                     out.write(buffer, 0, n)
@@ -108,7 +148,9 @@ object Store {
                     } finally {
                         conn.disconnect()
                     }
+                    withContext(Dispatchers.Main) { update { it.copy(state = "Saving") } }
                     val webm = trim(source, cut, start * 1_000_000L, end * 1_000_000L)
+                    ensureActive()
                     val parent = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
                     val target = DocumentsContract.createDocument(
                         c.contentResolver,
@@ -118,18 +160,24 @@ object Store {
                     ) ?: error("Folder refused the file")
                     try {
                         c.contentResolver.openOutputStream(target)!!.use { out -> cut.inputStream().use { it.copyTo(out) } }
+                        ensureActive()
                     } catch (e: Exception) {
                         runCatching { DocumentsContract.deleteDocument(c.contentResolver, target) }
                         throw e
                     }
                     target
                 }
-                update { it.copy(state = "Saved", uri = uri.toString()) }
+                val bytes = cut.length()
+                update { it.copy(state = "Saved", uri = uri.toString(), size = bytes) }
                 persist(c)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 update { it.copy(state = "Failed: ${e.message}") }
+                persist(c)
             } finally {
                 progress.remove(id)
+                jobs.remove(id)
                 source.delete()
                 cut.delete()
             }

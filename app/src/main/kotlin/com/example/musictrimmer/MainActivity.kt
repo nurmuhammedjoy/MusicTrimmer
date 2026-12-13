@@ -5,6 +5,7 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.util.LruCache
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
@@ -21,6 +22,7 @@ import androidx.compose.foundation.gestures.horizontalDrag
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -115,6 +117,8 @@ private fun App() {
     var position by remember { mutableIntStateOf(0) }
     var paused by remember { mutableStateOf(false) }
     var searching by remember { mutableStateOf(false) }
+    val searchList = rememberLazyListState()
+    val downloadList = rememberLazyListState()
     val box = remember { PlayerBox(context) }
     DisposableEffect(Unit) { onDispose { box.release() } }
 
@@ -133,11 +137,13 @@ private fun App() {
         box.release()
         song = null
         page = 1
+        downloadList.requestScrollToItem(0)
     }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) {
         if (it != null) {
             Store.setFolder(context, it)
-            startDownload()
+            // The folder button on Downloads must not start a download.
+            if (page == 0) startDownload()
         }
     }
 
@@ -194,22 +200,11 @@ private fun App() {
     }
 
     Column(Modifier.fillMaxSize().statusBarsPadding().imePadding()) {
-        if (page == 1) {
-            Row(Modifier.fillMaxWidth().padding(20.dp, 12.dp, 8.dp, 8.dp).height(48.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    "Downloads",
-                    Modifier.weight(1f),
-                    style = MaterialTheme.typography.headlineSmall,
-                    fontWeight = FontWeight.Bold,
-                )
-                IconButton({ picker.launch(null) }) { Icon(R.drawable.ic_folder, "Change folder", Muted) }
-            }
-        }
         if (page == 0) {
             TextField(
                 query,
                 { query = it },
-                Modifier.fillMaxWidth().padding(start = 16.dp, top = 12.dp, end = 16.dp),
+                Modifier.fillMaxWidth().padding(start = 16.dp, top = 24.dp, end = 16.dp),
                 placeholder = { Text("Search songs", color = Muted) },
                 leadingIcon = { Icon(R.drawable.ic_search, null, Muted) },
                 singleLine = true,
@@ -224,7 +219,7 @@ private fun App() {
                 keyboardActions = KeyboardActions(onSearch = { search() }),
             )
             if (message.isNotEmpty()) Text(message, Modifier.padding(16.dp), Muted)
-            LazyColumn(Modifier.weight(1f).padding(16.dp, 10.dp, 16.dp, 0.dp).clip(RoundedCornerShape(16.dp))) {
+            LazyColumn(state = searchList, modifier = Modifier.weight(1f).padding(16.dp, 10.dp, 16.dp, 0.dp).clip(RoundedCornerShape(16.dp))) {
                 if (searching) item {
                     Box(Modifier.fillParentMaxSize(), Alignment.Center) {
                         CircularProgressIndicator(color = Accent)
@@ -301,36 +296,7 @@ private fun App() {
                 }
             }
         } else {
-            if (Store.items.isEmpty()) Text("Nothing downloaded yet", Modifier.padding(16.dp), Muted)
-            LazyColumn(Modifier.weight(1f)) {
-                items(Store.items, key = { it.id }) { item ->
-                    Row(
-                        Modifier.fillMaxWidth().padding(16.dp, 4.dp).clip(RoundedCornerShape(16.dp)).background(Chip).clickable(enabled = item.uri.isNotEmpty()) {
-                            val view = Intent(Intent.ACTION_VIEW)
-                                .setDataAndType(Uri.parse(item.uri), "audio/*")
-                                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                            runCatching { context.startActivity(view) }
-                        }.padding(14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(Modifier.weight(1f)) {
-                            Line(item.name, Color.White)
-                            Line("${item.range} • ${item.state}", Muted)
-                            val busy = item.state == "Starting" || item.state == "Downloading"
-                            if (busy) {
-                                LinearProgressIndicator(
-                                    progress = { Store.progress[item.id] ?: 0f },
-                                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-                                    color = Accent,
-                                )
-                            }
-                        }
-                        if (item.state == "Saved" || item.state.startsWith("Failed")) {
-                            IconButton({ Store.remove(context, item) }) { Icon(R.drawable.ic_close, "Remove", Muted) }
-                        }
-                    }
-                }
-            }
+            Downloads(downloadList, Modifier.weight(1f), { picker.launch(null) }) { page = 0 }
         }
         NavigationBar(containerColor = Bar) {
             listOf("Search" to R.drawable.ic_search, "Downloads" to R.drawable.ic_download).forEachIndexed { i, (label, icon) ->
@@ -353,15 +319,19 @@ private fun Icon(id: Int, label: String?, tint: Color) =
 private fun Line(text: String, color: Color) =
     Text(text, color = color, maxLines = 1, overflow = TextOverflow.Ellipsis)
 
+private val covers = LruCache<String, ImageBitmap>(100)
+
 @Composable
-private fun Cover(url: String?, radius: Dp = 8.dp) {
-    val image by produceState<ImageBitmap?>(null, url) {
-        value = withContext(Dispatchers.IO) {
-            runCatching { URL(url).openStream().use { BitmapFactory.decodeStream(it)?.asImageBitmap() } }.getOrNull()
-        }
+internal fun Cover(url: String?, radius: Dp = 8.dp) {
+    val key = url.orEmpty()
+    val image by produceState(covers.get(key), key) {
+        value = covers.get(key) ?: withContext(Dispatchers.IO) {
+            runCatching { URL(key).openStream().use { BitmapFactory.decodeStream(it)?.asImageBitmap() } }.getOrNull()
+        }?.also { covers.put(key, it) }
     }
     val shape = Modifier.size(52.dp).clip(RoundedCornerShape(radius))
-    image?.let { Image(it, null, shape, contentScale = ContentScale.Crop) } ?: Box(shape.background(Chip))
+    image?.let { Image(it, null, shape, contentScale = ContentScale.Crop) }
+        ?: Box(shape.background(MaterialTheme.colorScheme.surfaceContainerHighest))
 }
 
 /** Fixed random-looking value (0..1) for bar [i] of one song. */

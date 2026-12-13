@@ -1,0 +1,192 @@
+package com.example.musictrimmer
+
+import android.content.ClipData
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.text.format.Formatter
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+
+@Composable
+fun Downloads(list: LazyListState, modifier: Modifier, onFolder: () -> Unit, onFind: () -> Unit) {
+    val context = LocalContext.current
+    val colors = MaterialTheme.colorScheme
+    val items = Store.items
+    Column(modifier) {
+        Row(Modifier.fillMaxWidth().padding(20.dp, 16.dp, 8.dp, 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Downloads", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+                val saved = items.filter { it.uri.isNotEmpty() }
+                val bytes = saved.sumOf { it.size }
+                Text(
+                    "${saved.size} saved" + if (bytes > 0) " • ${Formatter.formatShortFileSize(context, bytes)}" else "",
+                    color = colors.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            }
+            IconButton(onFolder) { Glyph(R.drawable.ic_folder, "Change folder") }
+        }
+        if (items.isEmpty()) {
+            Column(Modifier.fillMaxSize(), Arrangement.Center, Alignment.CenterHorizontally) {
+                Box(Modifier.size(88.dp).clip(CircleShape).background(colors.secondaryContainer), Alignment.Center) {
+                    Glyph(R.drawable.ic_download, null)
+                }
+                Text("No clips yet", Modifier.padding(top = 16.dp), style = MaterialTheme.typography.titleMedium)
+                Text("Trim a song and it shows up here", color = colors.onSurfaceVariant)
+                FilledTonalButton(onFind, Modifier.padding(top = 16.dp)) { Text("Find a song") }
+            }
+            return@Column
+        }
+        val groups = listOf(
+            "In progress" to items.filter { it.active },
+            "Needs attention" to items.filter { it.failed },
+            "Saved" to items.filter { !it.active && !it.failed },
+        )
+        LazyColumn(state = list, contentPadding = PaddingValues(12.dp, 0.dp, 12.dp, 12.dp)) {
+            groups.forEach { (title, rows) ->
+                if (rows.isEmpty()) return@forEach
+                item(key = title) {
+                    Text(
+                        title,
+                        Modifier.animateItem().padding(8.dp, 14.dp, 8.dp, 8.dp),
+                        color = colors.primary,
+                        style = MaterialTheme.typography.labelLarge,
+                    )
+                }
+                items(rows, key = { it.id }) { Clip(it, Modifier.animateItem().padding(bottom = 8.dp)) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Clip(item: Item, modifier: Modifier) {
+    val context = LocalContext.current
+    val colors = MaterialTheme.colorScheme
+    var menu by remember { mutableStateOf(false) }
+    var confirm by remember { mutableStateOf(false) }
+    val saved = !item.active && !item.failed
+    Surface(
+        modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).clickable(enabled = saved) { open(context, item) },
+        shape = RoundedCornerShape(20.dp),
+        color = colors.surfaceContainerHigh,
+    ) {
+        Column(Modifier.padding(10.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(contentAlignment = Alignment.Center) {
+                    Cover(item.thumb, 12.dp)
+                    if (saved) {
+                        Box(Modifier.size(28.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.55f)), Alignment.Center) {
+                            Icon(painterResource(R.drawable.ic_play), "Play", Modifier.size(18.dp), Color.White)
+                        }
+                    }
+                }
+                Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                    Text(
+                        item.name.substringAfter(" - "),
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        style = MaterialTheme.typography.titleMedium,
+                    )
+                    Text(
+                        item.name.substringBefore(" - "),
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium,
+                    )
+                    val percent = ((Store.progress[item.id] ?: 0f) * 100).toInt()
+                    val status = when {
+                        item.failed -> reason(item.state)
+                        item.state == "Downloading" -> "Downloading $percent%"
+                        item.state == "Starting" -> "Preparing…"
+                        item.state == "Saving" -> "Trimming and saving…"
+                        item.size > 0 -> Formatter.formatShortFileSize(context, item.size)
+                        else -> "Saved"
+                    }
+                    Text(
+                        "${item.range} • $status",
+                        maxLines = 2,
+                        color = if (item.failed) colors.error else colors.onSurfaceVariant,
+                        style = MaterialTheme.typography.labelMedium,
+                    )
+                }
+                if (item.active) {
+                    IconButton({ Store.remove(context, item) }) { Glyph(R.drawable.ic_close, "Cancel") }
+                } else if (item.failed) {
+                    if (item.songId.isNotEmpty()) {
+                        FilledTonalIconButton({ Store.retry(context, item) }) { Glyph(R.drawable.ic_retry, "Retry") }
+                    }
+                    IconButton({ Store.remove(context, item) }) { Glyph(R.drawable.ic_close, "Dismiss") }
+                } else {
+                    Box {
+                        IconButton({ menu = true }) { Glyph(R.drawable.ic_more, "More") }
+                        DropdownMenu(menu, { menu = false }) {
+                            DropdownMenuItem({ Text("Share") }, { menu = false; share(context, item) })
+                            DropdownMenuItem({ Text("Remove from list") }, { menu = false; Store.remove(context, item) })
+                            DropdownMenuItem({ Text("Delete file", color = colors.error) }, { menu = false; confirm = true })
+                        }
+                    }
+                }
+            }
+            if (item.active) {
+                val bar = Modifier.fillMaxWidth().padding(top = 10.dp)
+                if (item.state == "Downloading") LinearProgressIndicator({ Store.progress[item.id] ?: 0f }, bar)
+                else LinearProgressIndicator(bar)
+            }
+        }
+    }
+    if (confirm) AlertDialog(
+        onDismissRequest = { confirm = false },
+        title = { Text("Delete this clip?") },
+        text = { Text("The audio file is removed from your folder.") },
+        confirmButton = { TextButton({ confirm = false; Store.deleteFile(context, item) }) { Text("Delete") } },
+        dismissButton = { TextButton({ confirm = false }) { Text("Cancel") } },
+    )
+}
+
+@Composable
+private fun Glyph(id: Int, label: String?) =
+    Icon(painterResource(id), label, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+
+private fun reason(state: String): String {
+    val raw = state.removePrefix("Failed: ")
+    return when {
+        listOf("reset", "dropped", "abort").any { raw.contains(it, true) } -> "Connection lost"
+        raw.contains("resolve host", true) -> "No internet"
+        raw.contains("timeout", true) || raw.contains("timed out", true) -> "Timed out"
+        else -> "Failed: ${raw.lineSequence().first()}"
+    }
+}
+
+private fun open(c: Context, item: Item) {
+    val view = Intent(Intent.ACTION_VIEW)
+        .setDataAndType(Uri.parse(item.uri), "audio/*")
+        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    runCatching { c.startActivity(view) }
+}
+
+private fun share(c: Context, item: Item) {
+    val uri = Uri.parse(item.uri)
+    val send = Intent(Intent.ACTION_SEND)
+        .setType("audio/*")
+        .putExtra(Intent.EXTRA_STREAM, uri)
+        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    send.clipData = ClipData.newRawUri(item.name, uri)
+    runCatching { c.startActivity(Intent.createChooser(send, "Share clip")) }
+}
