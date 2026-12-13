@@ -320,9 +320,16 @@ private fun noise(seed: Int, i: Int): Float {
     return ((x xor (x ushr 16)) and 1023) / 1023f
 }
 
+/** Eases between random points [every] bars apart, giving gradual rises and falls. */
+private fun curve(seed: Int, i: Int, every: Int): Float {
+    val t = (i % every) / every.toFloat()
+    val a = noise(seed, i / every)
+    return a + (noise(seed, i / every + 1) - a) * t * t * (3 - 2 * t)
+}
+
 /**
  * The whole song is on screen. Drag a side grip to move that edge, drag inside to move the clip,
- * or tap elsewhere to jump there. -/+ adjust each edge by one second. Bars are decorative.
+ * or tap elsewhere to jump there. Bars are decorative.
  */
 @Composable
 private fun Trimmer(seed: Int, length: Int, start: Int, end: Int, position: Int, onChange: (Int, Int) -> Unit, onDone: () -> Unit) {
@@ -344,7 +351,7 @@ private fun Trimmer(seed: Int, length: Int, start: Int, end: Int, position: Int,
     }
 
     Canvas(
-        Modifier.fillMaxWidth().padding(top = 16.dp).height(84.dp).pointerInput(length) {
+        Modifier.fillMaxWidth().padding(top = 10.dp).height(52.dp).pointerInput(length) {
             awaitEachGesture {
                 val down = awaitFirstDown()
                 down.consume()
@@ -384,19 +391,20 @@ private fun Trimmer(seed: Int, length: Int, start: Int, end: Int, position: Int,
         val height = size.height
         val a = start.toFloat() / length * width
         val b = end.toFloat() / length * width
-        val gap = 5.dp.toPx()
+        val gap = 4.dp.toPx()
         val bars = (width / gap).toInt()
         for (i in 0 until bars) {
             val x = (i + 0.5f) * width / bars
-            // Small detail on top of slower loud and quiet sections.
-            val level = 0.6f * noise(seed, i) + 0.4f * noise(seed + 1, i / 7)
-            val h = height * (0.12f + 0.7f * level)
+            // Long swells, shorter ripples, a little grain, and a fade at both ends of the song.
+            val level = 0.6f * curve(seed, i, 14) + 0.3f * curve(seed + 1, i, 5) + 0.1f * noise(seed + 2, i)
+            val fade = minOf(1f, (i + 1) / 8f, (bars - i) / 8f)
+            val h = height * (0.08f + 0.8f * level * level * (3 - 2 * level) * fade)
             val color = when {
                 x < a || x > b -> idle
                 x <= position.toFloat() / length * width -> accent
                 else -> Color.White
             }
-            drawLine(color, Offset(x, (height - h) / 2), Offset(x, (height + h) / 2), 2.5.dp.toPx(), StrokeCap.Round)
+            drawLine(color, Offset(x, (height - h) / 2), Offset(x, (height + h) / 2), 2.dp.toPx(), StrokeCap.Round)
         }
         drawRoundRect(accent, Offset(a, 0f), Size(b - a, height), CornerRadius(8.dp.toPx()), Stroke(2.dp.toPx()))
         listOf(a, b).forEach { x ->
@@ -404,41 +412,6 @@ private fun Trimmer(seed: Int, length: Int, start: Int, end: Int, position: Int,
             val left = (x - w / 2).coerceIn(0f, width - w)
             drawRoundRect(accent, Offset(left, height * 0.25f), Size(w, height * 0.5f), CornerRadius(w / 2))
             drawLine(grip, Offset(left + w / 2, height * 0.4f), Offset(left + w / 2, height * 0.6f), 2.dp.toPx(), StrokeCap.Round)
-        }
-    }
-    Row(Modifier.fillMaxWidth().padding(top = 8.dp), Arrangement.SpaceBetween) {
-        Stepper("Start", start) {
-            setStart(start + it)
-            onDone()
-        }
-        Stepper("End", end) {
-            setEnd(end + it)
-            onDone()
-        }
-    }
-    Row(Modifier.fillMaxWidth(), Arrangement.SpaceEvenly) {
-        listOf(15, 30, 60, length).distinct().filter { it <= length }.forEach { n ->
-            FilterChip(
-                selected = end - start == n,
-                onClick = {
-                    val a = start.coerceAtMost(length - n)
-                    onChange(a, a + n)
-                    onDone()
-                },
-                label = { Text(if (n == length) "Full" else "${n}s") },
-            )
-        }
-    }
-}
-
-@Composable
-private fun Stepper(label: String, value: Int, step: (Int) -> Unit) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(label, color = Muted, style = MaterialTheme.typography.labelMedium)
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            TextButton({ step(-1) }) { Text("−", style = MaterialTheme.typography.titleLarge) }
-            Text(time(value), fontWeight = FontWeight.Bold)
-            TextButton({ step(1) }) { Text("+", style = MaterialTheme.typography.titleLarge) }
         }
     }
 }
