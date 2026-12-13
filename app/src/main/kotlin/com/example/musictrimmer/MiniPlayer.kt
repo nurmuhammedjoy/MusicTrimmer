@@ -144,7 +144,7 @@ fun MiniPlayer(player: ClipPlayer) {
             }
             val end = player.duration.toFloat()
             val at = shown.toFloat().coerceIn(0f, end)
-            val sliderState = remember(clip.id, end) { SliderState(value = at, valueRange = 0f..end) }
+            val sliderState = remember(clip.id, end) { SliderState(value = at, trackRange = 0f..end) }
             LaunchedEffect(at) {
                 if (scrub == null) sliderState.value = at
             }
