@@ -19,6 +19,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -145,9 +146,23 @@ private fun Clip(item: Item, modifier: Modifier) {
                 }
             }
             if (item.active) {
-                val bar = Modifier.fillMaxWidth().padding(top = 10.dp)
-                if (item.state == "Downloading") LinearProgressIndicator({ Store.progress[item.id] ?: 0f }, bar)
-                else LinearProgressIndicator(bar)
+                val bar = Modifier.fillMaxWidth().padding(top = 10.dp).height(6.dp).clip(CircleShape)
+                if (item.state == "Downloading") {
+                    LinearProgressIndicator(
+                        progress = { Store.progress[item.id] ?: 0f },
+                        modifier = bar,
+                        color = colors.primary,
+                        trackColor = colors.surfaceContainerHighest,
+                        strokeCap = StrokeCap.Round,
+                    )
+                } else {
+                    LinearProgressIndicator(
+                        modifier = bar,
+                        color = colors.primary,
+                        trackColor = colors.surfaceContainerHighest,
+                        strokeCap = StrokeCap.Round,
+                    )
+                }
             }
         }
     }

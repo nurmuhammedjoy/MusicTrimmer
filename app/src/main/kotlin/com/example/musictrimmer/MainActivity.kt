@@ -1,10 +1,12 @@
 package com.example.musictrimmer
 
+import android.Manifest
 import android.content.Intent
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.content.pm.PackageManager
 import android.util.LruCache
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -131,13 +133,25 @@ private fun App() {
         onDispose { activity?.onStopCallback = null }
     }
 
-    fun startDownload() {
-        val s = song ?: return
-        Store.download(context, s, start, end)
+    fun startSelectedDownload(s: SongItem, from: Int, to: Int) {
+        Store.download(context, s, from, to)
         box.release()
         song = null
         page = 1
         downloadList.requestScrollToItem(0)
+    }
+    val notificationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        song?.let { startSelectedDownload(it, start, end) }
+    }
+    fun startDownload() {
+        val s = song ?: return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            startSelectedDownload(s, start, end)
+        }
     }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) {
         if (it != null) {

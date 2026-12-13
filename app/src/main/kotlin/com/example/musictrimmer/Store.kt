@@ -83,6 +83,8 @@ object Store {
     fun remove(c: Context, item: Item) {
         jobs.remove(item.id)?.cancel()
         items.removeAll { it.id == item.id }
+        DownloadNotifications.cancel(c, item.id)
+        DownloadProgressService.refresh(c)
         persist(c)
     }
 
@@ -106,10 +108,17 @@ object Store {
         val c = context.applicationContext
         val tree = folder(c) ?: return
         val id = System.currentTimeMillis()
-        items.add(0, Item(id, name, "${time(start)} – ${time(end)}", "Starting", "", songId, thumb, start, end))
+        val item = Item(id, name, "${time(start)} – ${time(end)}", "Starting", "", songId, thumb, start, end)
+        items.add(0, item)
+        DownloadProgressService.start(c)
+        DownloadNotifications.update(c, item, null)
         fun update(change: (Item) -> Item) {
             val i = items.indexOfFirst { it.id == id }
-            if (i >= 0) items[i] = change(items[i])
+            if (i >= 0) {
+                val changed = change(items[i])
+                items[i] = changed
+                DownloadNotifications.update(c, changed, progress[id]?.times(100)?.toInt())
+            }
         }
         jobs[id] = scope.launch {
             val source = File(c.cacheDir, "$id.src")
@@ -139,7 +148,12 @@ object Store {
                                     val percent = if (size > 0) (total * 100 / size).toInt() else 0
                                     if (percent != shown) {
                                         shown = percent
-                                        withContext(Dispatchers.Main) { progress[id] = percent / 100f }
+                                        withContext(Dispatchers.Main) {
+                                            progress[id] = percent / 100f
+                                            items.firstOrNull { it.id == id }?.let {
+                                                DownloadNotifications.update(c, it, percent)
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -180,6 +194,7 @@ object Store {
                 jobs.remove(id)
                 source.delete()
                 cut.delete()
+                DownloadProgressService.refresh(c)
             }
         }
     }
