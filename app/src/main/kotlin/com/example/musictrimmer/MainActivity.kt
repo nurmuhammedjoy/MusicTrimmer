@@ -15,8 +15,9 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.horizontalDrag
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -312,95 +313,133 @@ private fun Cover(url: String?) {
     image?.let { Image(it, null, shape, contentScale = ContentScale.Crop) } ?: Box(shape.background(Chip))
 }
 
+/** Fixed random-looking height (0..1) for bar [i] of one song, so it never repeats or flickers. */
+private fun noise(seed: Int, i: Int): Float {
+    var x = i * 374761393 + seed * 668265263
+    x = (x xor (x ushr 13)) * 1274126177
+    return ((x xor (x ushr 16)) and 1023) / 1023f
+}
+
 /**
- * The selection frame stays still and the song scrolls under it. The strip below jumps anywhere,
- * chips and +/- set the clip length. Bar heights are decorative.
+ * The whole song is on screen. Drag a side grip to move that edge, drag inside to move the clip,
+ * or tap elsewhere to jump there. -/+ adjust each edge by one second. Bars are decorative.
  */
 @Composable
 private fun Trimmer(seed: Int, length: Int, start: Int, end: Int, position: Int, onChange: (Int, Int) -> Unit, onDone: () -> Unit) {
-    val clip = end - start
     val from by rememberUpdatedState(start)
-    val size by rememberUpdatedState(clip)
+    val to by rememberUpdatedState(end)
     val change by rememberUpdatedState(onChange)
     val done by rememberUpdatedState(onDone)
     val accent = Accent
+    val grip = MaterialTheme.colorScheme.onPrimary
     val idle = Muted.copy(alpha = 0.35f)
-    val track = Bg
-    fun moveTo(sec: Float) {
-        val a = sec.roundToInt().coerceIn(0, maxOf(0, length - size))
-        change(a, a + size)
-    }
-    fun resize(seconds: Int) {
-        val n = seconds.coerceIn(minOf(5, length), length)
-        val a = start.coerceAtMost(length - n)
-        onChange(a, a + n)
-        onDone()
+    val shortest = minOf(5, length)
+
+    fun setStart(sec: Int) = change(sec.coerceIn(0, maxOf(0, to - shortest)), to)
+    fun setEnd(sec: Int) = change(from, sec.coerceIn(minOf(length, from + shortest), length))
+    fun move(sec: Int) {
+        val clip = to - from
+        val a = sec.coerceIn(0, maxOf(0, length - clip))
+        change(a, a + clip)
     }
 
-    Row(Modifier.fillMaxWidth().padding(6.dp, 14.dp, 6.dp, 6.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
-        Text(time(start), color = accent, fontWeight = FontWeight.Bold)
-        Text("Drag the wave", color = Muted, style = MaterialTheme.typography.labelMedium)
-        Text(time(end), color = accent, fontWeight = FontWeight.Bold)
-    }
     Canvas(
-        Modifier.fillMaxWidth().height(72.dp).clip(RoundedCornerShape(12.dp)).pointerInput(length) {
-            var at = 0f
-            detectHorizontalDragGestures(onDragStart = { at = from.toFloat() }, onDragEnd = { done() }) { pointer, dx ->
-                pointer.consume()
-                at = (at - dx / (this.size.width * 0.6f) * size).coerceIn(0f, maxOf(0, length - size).toFloat())
-                moveTo(at)
+        Modifier.fillMaxWidth().padding(top = 16.dp).height(84.dp).pointerInput(length) {
+            awaitEachGesture {
+                val down = awaitFirstDown()
+                down.consume()
+                val width = size.width.toFloat()
+                val a = from.toFloat() / length * width
+                val b = to.toFloat() / length * width
+                val x = down.position.x
+                // Narrow clips keep their middle free for moving.
+                val inner = minOf(24.dp.toPx(), (b - a) / 3)
+                val outer = 32.dp.toPx()
+                val edge = when {
+                    x >= a - outer && x <= a + inner -> -1
+                    x >= b - inner && x <= b + outer -> 1
+                    else -> 0
+                }
+                fun secondsAt(px: Float) = px / width * length
+                val offset = when {
+                    edge < 0 -> secondsAt(x) - from
+                    edge > 0 -> secondsAt(x) - to
+                    x in a..b -> secondsAt(x) - from
+                    else -> (to - from) / 2f
+                }
+                fun apply(px: Float) {
+                    val sec = (secondsAt(px) - offset).roundToInt()
+                    if (edge < 0) setStart(sec) else if (edge > 0) setEnd(sec) else move(sec)
+                }
+                apply(x)
+                horizontalDrag(down.id) {
+                    it.consume()
+                    apply(it.position.x)
+                }
+                done()
             }
         },
     ) {
-        val width = this.size.width
-        val height = this.size.height
-        val left = width * 0.2f
-        val frame = width * 0.6f
-        val gap = 7.dp.toPx()
-        val perPx = clip / frame
-        val offset = start / perPx - left
-        for (i in (offset / gap).toInt()..((offset + width) / gap).toInt()) {
-            val x = i * gap - offset
-            val sec = start + (x - left) * perPx
-            if (sec < 0 || sec > length) continue
-            val noise = abs((seed + i * 7919) * 31 % 97) / 97f
-            val h = height * (0.2f + 0.55f * noise)
+        val width = size.width
+        val height = size.height
+        val a = start.toFloat() / length * width
+        val b = end.toFloat() / length * width
+        val gap = 5.dp.toPx()
+        val bars = (width / gap).toInt()
+        for (i in 0 until bars) {
+            val x = (i + 0.5f) * width / bars
+            // Small detail on top of slower loud and quiet sections.
+            val level = 0.6f * noise(seed, i) + 0.4f * noise(seed + 1, i / 7)
+            val h = height * (0.12f + 0.7f * level)
             val color = when {
-                x < left || x > left + frame -> idle
-                sec <= position -> accent
+                x < a || x > b -> idle
+                x <= position.toFloat() / length * width -> accent
                 else -> Color.White
             }
-            drawLine(color, Offset(x, (height - h) / 2), Offset(x, (height + h) / 2), 3.5.dp.toPx(), StrokeCap.Round)
+            drawLine(color, Offset(x, (height - h) / 2), Offset(x, (height + h) / 2), 2.5.dp.toPx(), StrokeCap.Round)
         }
-        drawRoundRect(accent, Offset(left, 2.dp.toPx()), Size(frame, height - 4.dp.toPx()), CornerRadius(12.dp.toPx()), Stroke(3.dp.toPx()))
-    }
-    Canvas(
-        Modifier.fillMaxWidth().padding(horizontal = 6.dp).height(28.dp)
-            .pointerInput(length) {
-                detectTapGestures { moveTo(it.x / this.size.width * length - size / 2f); done() }
-            }
-            .pointerInput(length) {
-                detectHorizontalDragGestures(onDragEnd = { done() }) { pointer, _ ->
-                    pointer.consume()
-                    moveTo(pointer.position.x / this.size.width * length - size / 2f)
-                }
-            },
-    ) {
-        val y = this.size.height / 2
-        drawLine(track, Offset(0f, y), Offset(this.size.width, y), 6.dp.toPx(), StrokeCap.Round)
-        val a = start.toFloat() / length * this.size.width
-        val b = end.toFloat() / length * this.size.width
-        drawLine(accent, Offset(a, y), Offset(maxOf(b, a + 1f), y), 8.dp.toPx(), StrokeCap.Round)
-    }
-    Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
-        listOf(15, 30, 60).filter { it <= length }.forEach {
-            FilterChip(clip == it, { resize(it) }, { Text("${it}s") })
+        drawRoundRect(accent, Offset(a, 0f), Size(b - a, height), CornerRadius(8.dp.toPx()), Stroke(2.dp.toPx()))
+        listOf(a, b).forEach { x ->
+            val w = 14.dp.toPx()
+            val left = (x - w / 2).coerceIn(0f, width - w)
+            drawRoundRect(accent, Offset(left, height * 0.25f), Size(w, height * 0.5f), CornerRadius(w / 2))
+            drawLine(grip, Offset(left + w / 2, height * 0.4f), Offset(left + w / 2, height * 0.6f), 2.dp.toPx(), StrokeCap.Round)
         }
-        FilterChip(clip == length, { resize(length) }, { Text("Full") })
     }
-    Row(Modifier.fillMaxWidth(), Arrangement.Center, Alignment.CenterVertically) {
-        FilledTonalButton({ resize(clip - 1) }) { Text("−1s") }
-        Text(time(clip), Modifier.padding(horizontal = 20.dp), fontWeight = FontWeight.Bold)
-        FilledTonalButton({ resize(clip + 1) }) { Text("+1s") }
+    Row(Modifier.fillMaxWidth().padding(top = 8.dp), Arrangement.SpaceBetween) {
+        Stepper("Start", start) {
+            setStart(start + it)
+            onDone()
+        }
+        Stepper("End", end) {
+            setEnd(end + it)
+            onDone()
+        }
+    }
+    Row(Modifier.fillMaxWidth(), Arrangement.SpaceEvenly) {
+        listOf(15, 30, 60, length).distinct().filter { it <= length }.forEach { n ->
+            FilterChip(
+                selected = end - start == n,
+                onClick = {
+                    val a = start.coerceAtMost(length - n)
+                    onChange(a, a + n)
+                    onDone()
+                },
+                label = { Text(if (n == length) "Full" else "${n}s") },
+            )
+        }
     }
 }
+
+@Composable
+private fun Stepper(label: String, value: Int, step: (Int) -> Unit) {
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(label, color = Muted, style = MaterialTheme.typography.labelMedium)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            TextButton({ step(-1) }) { Text("−", style = MaterialTheme.typography.titleLarge) }
+            Text(time(value), fontWeight = FontWeight.Bold)
+            TextButton({ step(1) }) { Text("+", style = MaterialTheme.typography.titleLarge) }
+        }
+    }
+}
+
