@@ -12,20 +12,25 @@ import android.provider.DocumentsContract
 import android.widget.Toast
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
-import com.yausername.aria2c.Aria2c
-import com.yausername.youtubedl_android.YoutubeDL
-import com.yausername.youtubedl_android.YoutubeDLRequest
+import com.metrolist.innertubex.extraction.ExtractedStream
 import com.metrolist.innertubex.pages.SongItem
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.RandomAccessFile
+import java.net.HttpURLConnection
+import java.net.URL
 import java.nio.ByteBuffer
+import java.util.concurrent.atomic.AtomicLong
 
 data class Item(
    val id: Long, val name: String, val range: String, val state: String, val uri: String = "",
@@ -83,7 +88,6 @@ object Store {
     /** Removes the row, stopping the download if it is still running. */
     fun remove(c: Context, item: Item) {
         jobs.remove(item.id)?.cancel()
-        YoutubeDL.getInstance().destroyProcessById(item.id.toString())
         items.removeAll { it.id == item.id }
         DownloadNotifications.cancel(c, item.id)
         DownloadProgressService.refresh(c)
@@ -123,35 +127,28 @@ object Store {
             }
         }
         jobs[id] = scope.launch {
-            val work = File(c.cacheDir, id.toString())
+            val source = File(c.cacheDir, "$id.src")
             val cut = File(c.cacheDir, "$id.cut")
             try {
                 update { it.copy(state = "Downloading") }
                 val uri = withContext(Dispatchers.IO) {
                     ensureActive()
-                    work.mkdirs()
-                    YoutubeDL.getInstance().init(c)
-                    Aria2c.getInstance().init(c)
-                    val sourceTemplate = File(work, "audio.%(ext)s").absolutePath
-                    val request = YoutubeDLRequest("https://www.youtube.com/watch?v=$songId")
-                        .addOption("--no-playlist")
-                        .addOption("--no-mtime")
-                        .addOption("--downloader", "libaria2c.so")
-                        .addOption("--downloader-args", "aria2c:-x 8 -s 8 -k 1M")
-                        .addOption("-f", "bestaudio")
-                        .addOption("-o", sourceTemplate)
-                    YoutubeDL.getInstance().execute(request, id.toString()) { percent, _, _ ->
-                        val value = percent.coerceIn(0f, 100f)
-                        scope.launch(Dispatchers.Main) {
-                            progress[id] = value / 100f
-                            items.firstOrNull { it.id == id }?.let {
-                                DownloadNotifications.update(c, it, value.toInt())
+                    val stream = Tube.resolveForDownload(songId)
+                    val lastPercent = AtomicLong(-1)
+                    fun report(bytes: Long, total: Long?) {
+                        if (total == null || total <= 0) return
+                        val percent = (bytes.coerceIn(0, total) * 100 / total).coerceIn(0, 100)
+                        if (lastPercent.getAndSet(percent) != percent) {
+                            scope.launch(Dispatchers.Main) {
+                                progress[id] = percent / 100f
+                                items.firstOrNull { it.id == id }?.let {
+                                    DownloadNotifications.update(c, it, percent.toInt())
+                                }
                             }
                         }
                     }
+                    downloadAudio(stream, source, ::report)
                     ensureActive()
-                    val source = work.listFiles()?.firstOrNull { it.isFile && it.name.startsWith("audio.") }
-                        ?: error("yt-dlp did not create an audio file")
                     withContext(Dispatchers.Main) { update { it.copy(state = "Saving") } }
                     val webm = trim(source, cut, start * 1_000_000L, end * 1_000_000L)
                     ensureActive()
@@ -182,10 +179,141 @@ object Store {
             } finally {
                 progress.remove(id)
                 jobs.remove(id)
-                work.deleteRecursively()
+                source.delete()
                 cut.delete()
                 DownloadProgressService.refresh(c)
             }
+        }
+    }
+
+    private suspend fun downloadAudio(
+        stream: ExtractedStream,
+        destination: File,
+        onProgress: (Long, Long?) -> Unit,
+    ) {
+        val total = stream.contentLengthBytes?.takeIf { it > 0 } ?: probeLength(stream)
+        if (total != null) {
+            try {
+                downloadRanges(stream, destination, total, onProgress)
+                return
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                destination.delete()
+                if (stream.requireBoundedRange) throw e
+                onProgress(0, total)
+            }
+        }
+        downloadSingle(stream, destination, total, onProgress)
+    }
+
+    private fun probeLength(stream: ExtractedStream): Long? {
+        val conn = URL(stream.audioUrl).openConnection() as HttpURLConnection
+        try {
+            stream.headers.forEach { (key, value) -> conn.setRequestProperty(key, value) }
+            conn.setRequestProperty("Range", "bytes=0-0")
+            conn.connectTimeout = 15_000
+            conn.readTimeout = 30_000
+            if (conn.responseCode != HttpURLConnection.HTTP_PARTIAL) return null
+            return CONTENT_RANGE.matchEntire(conn.getHeaderField("Content-Range").orEmpty())
+                ?.groupValues?.get(3)?.toLongOrNull()?.takeIf { it > 0 }
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private suspend fun downloadRanges(
+        stream: ExtractedStream,
+        destination: File,
+        total: Long,
+        onProgress: (Long, Long?) -> Unit,
+    ) = coroutineScope {
+        RandomAccessFile(destination, "rw").use { it.setLength(total) }
+        val downloaded = AtomicLong()
+        val chunkSize = if (stream.useRangeChunks) {
+            stream.rangeChunkSizeBytes.coerceAtLeast(1L)
+        } else {
+            stream.rangeChunkSizeBytes.coerceAtLeast(MIN_RANGE_CHUNK_BYTES)
+        }
+        val nextStart = AtomicLong()
+        List(RANGE_DOWNLOADS) {
+            async(Dispatchers.IO) {
+                while (true) {
+                    ensureActive()
+                    val start = nextStart.getAndAdd(chunkSize)
+                    if (start >= total) break
+                    val end = minOf(start + chunkSize - 1, total - 1)
+                    val conn = URL(stream.audioUrl).openConnection() as HttpURLConnection
+                    try {
+                        stream.headers.forEach { (key, value) -> conn.setRequestProperty(key, value) }
+                        conn.setRequestProperty("Range", "bytes=$start-$end")
+                        conn.connectTimeout = 15_000
+                        conn.readTimeout = 30_000
+                        if (conn.responseCode != HttpURLConnection.HTTP_PARTIAL) error("Range request returned HTTP ${conn.responseCode}")
+                        val contentRange = CONTENT_RANGE.matchEntire(conn.getHeaderField("Content-Range").orEmpty())
+                            ?: error("Invalid Content-Range response")
+                        if (contentRange.groupValues[1].toLong() != start ||
+                            contentRange.groupValues[2].toLong() != end ||
+                            contentRange.groupValues[3].toLong() != total
+                        ) error("Server returned a different byte range")
+
+                        RandomAccessFile(destination, "rw").use { out ->
+                            out.seek(start)
+                            conn.inputStream.use { input ->
+                                val buffer = ByteArray(64 * 1024)
+                                var received = 0L
+                                val expected = end - start + 1
+                                while (true) {
+                                    ensureActive()
+                                    val count = input.read(buffer)
+                                    if (count < 0) break
+                                    if (received + count > expected) error("Range response was too large")
+                                    out.write(buffer, 0, count)
+                                    received += count
+                                    onProgress(downloaded.addAndGet(count.toLong()), total)
+                                }
+                                if (received != expected) error("Incomplete range response")
+                            }
+                        }
+                    } finally {
+                        conn.disconnect()
+                    }
+                }
+            }
+        }.awaitAll()
+        onProgress(total, total)
+    }
+
+    private suspend fun downloadSingle(
+        stream: ExtractedStream,
+        destination: File,
+        expectedSize: Long?,
+        onProgress: (Long, Long?) -> Unit,
+    ) {
+        val conn = URL(stream.audioUrl).openConnection() as HttpURLConnection
+        try {
+            stream.headers.forEach { (key, value) -> conn.setRequestProperty(key, value) }
+            conn.connectTimeout = 15_000
+            conn.readTimeout = 30_000
+            if (conn.responseCode !in 200..299) error("HTTP ${conn.responseCode}")
+            val size = expectedSize ?: conn.contentLengthLong.takeIf { it > 0 }
+            var total = 0L
+            conn.inputStream.use { input ->
+                destination.outputStream().use { output ->
+                    val buffer = ByteArray(64 * 1024)
+                    while (true) {
+                        ensureActive()
+                        val count = input.read(buffer)
+                        if (count < 0) break
+                        output.write(buffer, 0, count)
+                        total += count
+                        onProgress(total, size)
+                    }
+                }
+            }
+            if (size != null && total != size) error("Incomplete audio response")
+        } finally {
+            conn.disconnect()
         }
     }
 
@@ -230,4 +358,8 @@ object Store {
             extractor.release()
         }
     }
+
+    private const val RANGE_DOWNLOADS = 4
+    private const val MIN_RANGE_CHUNK_BYTES = 1024 * 1024L
+    private val CONTENT_RANGE = Regex("bytes (\\d+)-(\\d+)/(\\d+)", RegexOption.IGNORE_CASE)
 }

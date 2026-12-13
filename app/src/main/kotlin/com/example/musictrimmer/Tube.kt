@@ -43,12 +43,16 @@ object Tube {
     private val config = YtConfigParserImpl(http, tube, logger = logger, cipherService = cipher)
     private val extractor = InnerTubeExtractor(config, cipher, tube, logger = logger)
 
-    // sabr:// needs a transport, HLS needs a manifest parser, and IOS/VR clients need
-    // ranged requests. A plain GET can only save one direct file, so exclude the rest.
-    private val directOnly = ContentHints().withStreamCapabilities(
+    // Playback uses direct files. Downloads additionally accept bounded-range formats.
+    private val playbackHints = ContentHints().withStreamCapabilities(
         allowHls = false,
         allowSabr = false,
         allowBoundedRange = false,
+    )
+    private val downloadHints = ContentHints().withStreamCapabilities(
+        allowHls = false,
+        allowSabr = false,
+        allowBoundedRange = true,
     )
 
     suspend fun search(query: String): List<SongItem> =
@@ -73,11 +77,15 @@ object Tube {
         return id ?: throw IllegalArgumentException("Enter an 11-character video id or YouTube URL")
     }
 
-    suspend fun resolve(videoId: String): ExtractedStream {
+    suspend fun resolve(videoId: String): ExtractedStream = resolve(videoId, playbackHints)
+
+    suspend fun resolveForDownload(videoId: String): ExtractedStream = resolve(videoId, downloadHints)
+
+    private suspend fun resolve(videoId: String, hints: ContentHints): ExtractedStream {
         val stream = try {
             extractor.extract(
                 videoId = videoId,
-                hints = directOnly,
+                hints = hints,
                 excludedClients = emptySet(),
                 audioQuality = AudioQuality.HIGH,
                 clientPlaybackNonce = generateClientPlaybackNonce(),
