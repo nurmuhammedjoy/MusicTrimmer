@@ -3,8 +3,11 @@ package com.example.musictrimmer
 import android.content.Intent
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -12,6 +15,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -25,7 +29,10 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.StrokeCap
@@ -48,20 +55,37 @@ import java.net.URL
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-private val Bg = Color(0xFF101116)
-private val Bar = Color(0xFF17181F)
-private val Chip = Color(0xFF1D1F27)
-private val Card = Color(0xFF252733)
-private val Muted = Color(0xFF9498A8)
-private val Accent = Color(0xFF8B7CFF)
+private val Bg @Composable get() = MaterialTheme.colorScheme.background
+private val Bar @Composable get() = MaterialTheme.colorScheme.surfaceContainer
+private val Chip @Composable get() = MaterialTheme.colorScheme.surfaceContainerHigh
+private val Card @Composable get() = MaterialTheme.colorScheme.surfaceContainerHighest
+private val Muted @Composable get() = MaterialTheme.colorScheme.onSurfaceVariant
+private val Accent @Composable get() = MaterialTheme.colorScheme.primary
+
+/** Wallpaper colors on Android 12+, a fixed violet scheme below that. */
+@Composable
+private fun colors(): ColorScheme =
+    if (Build.VERSION.SDK_INT >= 31) dynamicDarkColorScheme(LocalContext.current)
+    else darkColorScheme(
+        primary = Color(0xFFB4A9FF),
+        onPrimary = Color(0xFF211560),
+        secondaryContainer = Color(0xFF393370),
+        background = Color(0xFF101116),
+        surface = Color(0xFF101116),
+        surfaceContainer = Color(0xFF17181F),
+        surfaceContainerHigh = Color(0xFF1D1F27),
+        surfaceContainerHighest = Color(0xFF252733),
+    )
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         Store.load(this)
+        val bars = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+        enableEdgeToEdge(bars, bars)
         setContent {
-            MaterialTheme(darkColorScheme(background = Bg, surface = Bg, primary = Accent, onPrimary = Color.White, secondaryContainer = Accent.copy(alpha = 0.22f))) {
-                Surface { App() }
+            MaterialTheme(colors()) {
+                Surface(color = Bg) { App() }
             }
         }
     }
@@ -133,7 +157,7 @@ private fun App() {
         }
     }
 
-    Column(Modifier.fillMaxSize().safeDrawingPadding()) {
+    Column(Modifier.fillMaxSize().statusBarsPadding().imePadding()) {
         Row(Modifier.fillMaxWidth().padding(20.dp, 12.dp, 8.dp, 8.dp).height(48.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(
                 if (page == 0) "MusicTrimmer" else "Downloads",
@@ -162,11 +186,11 @@ private fun App() {
                 keyboardActions = KeyboardActions(onSearch = { search() }),
             )
             if (message.isNotEmpty()) Text(message, Modifier.padding(16.dp), Muted)
-            LazyColumn(Modifier.weight(1f)) {
+            LazyColumn(Modifier.weight(1f).padding(16.dp, 10.dp, 16.dp, 0.dp).clip(RoundedCornerShape(16.dp))) {
                 items(results, key = { it.id }) { s ->
                     val active = s.id == song?.id
                     Row(
-                        Modifier.fillMaxWidth().padding(horizontal = 8.dp).clip(RoundedCornerShape(16.dp)).background(if (active) Chip else Bg).clickable {
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(if (active) Chip else Bg).clickable {
                             focus.clearFocus()
                             if (!active) {
                                 box.release()
@@ -214,13 +238,13 @@ private fun App() {
                         IconButton({ trimming = !trimming }) { Icon(R.drawable.ic_cut, "Trim", if (trimming) Accent else Color.White) }
                         FilledIconButton({
                             if (Store.folder(context) == null) picker.launch(null) else startDownload()
-                        }) { Icon(R.drawable.ic_download, "Download", Color.White) }
+                        }) { Icon(R.drawable.ic_download, "Download", MaterialTheme.colorScheme.onPrimary) }
                     }
                     if (trimming) {
-                        Trimmer(length, start, end, position) { a, b ->
+                        Trimmer(s.id.hashCode(), length, start, end, position, { a, b ->
                             start = a
                             end = b
-                        }
+                        }) { box.player?.seekTo(start * 1000L) }
                     }
                 }
             }
@@ -288,43 +312,95 @@ private fun Cover(url: String?) {
     image?.let { Image(it, null, shape, contentScale = ContentScale.Crop) } ?: Box(shape.background(Chip))
 }
 
-/** Whole song as bars; drag either handle. Bar heights are decorative. */
+/**
+ * The selection frame stays still and the song scrolls under it. The strip below jumps anywhere,
+ * chips and +/- set the clip length. Bar heights are decorative.
+ */
 @Composable
-private fun Trimmer(length: Int, start: Int, end: Int, position: Int, onChange: (Int, Int) -> Unit) {
+private fun Trimmer(seed: Int, length: Int, start: Int, end: Int, position: Int, onChange: (Int, Int) -> Unit, onDone: () -> Unit) {
+    val clip = end - start
     val from by rememberUpdatedState(start)
-    val to by rememberUpdatedState(end)
+    val size by rememberUpdatedState(clip)
     val change by rememberUpdatedState(onChange)
+    val done by rememberUpdatedState(onDone)
+    val accent = Accent
+    val idle = Muted.copy(alpha = 0.35f)
+    val track = Bg
+    fun moveTo(sec: Float) {
+        val a = sec.roundToInt().coerceIn(0, maxOf(0, length - size))
+        change(a, a + size)
+    }
+    fun resize(seconds: Int) {
+        val n = seconds.coerceIn(minOf(5, length), length)
+        val a = start.coerceAtMost(length - n)
+        onChange(a, a + n)
+        onDone()
+    }
+
+    Row(Modifier.fillMaxWidth().padding(6.dp, 14.dp, 6.dp, 6.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+        Text(time(start), color = accent, fontWeight = FontWeight.Bold)
+        Text("Drag the wave", color = Muted, style = MaterialTheme.typography.labelMedium)
+        Text(time(end), color = accent, fontWeight = FontWeight.Bold)
+    }
     Canvas(
-        Modifier.fillMaxWidth().padding(8.dp, 14.dp, 8.dp, 4.dp).height(64.dp).pointerInput(length) {
-            var left = true
-            var x = 0f
-            detectHorizontalDragGestures(onDragStart = {
-                x = it.x
-                val sec = x / size.width * length
-                left = abs(sec - from) <= abs(sec - to)
-            }) { pointer, dx ->
+        Modifier.fillMaxWidth().height(72.dp).clip(RoundedCornerShape(12.dp)).pointerInput(length) {
+            var at = 0f
+            detectHorizontalDragGestures(onDragStart = { at = from.toFloat() }, onDragEnd = { done() }) { pointer, dx ->
                 pointer.consume()
-                x += dx
-                val sec = (x / size.width * length).roundToInt().coerceIn(0, length)
-                if (left) change(minOf(sec, to - 1), to) else change(from, maxOf(sec, from + 1))
+                at = (at - dx / (this.size.width * 0.6f) * size).coerceIn(0f, maxOf(0, length - size).toFloat())
+                moveTo(at)
             }
         },
     ) {
-        val bars = 48
-        repeat(bars) {
-            val sec = (it + 0.5f) / bars * length
-            val x = (it + 0.5f) / bars * size.width
-            val h = size.height * if (it % 2 == 0) 0.65f else 0.4f
+        val width = this.size.width
+        val height = this.size.height
+        val left = width * 0.2f
+        val frame = width * 0.6f
+        val gap = 7.dp.toPx()
+        val perPx = clip / frame
+        val offset = start / perPx - left
+        for (i in (offset / gap).toInt()..((offset + width) / gap).toInt()) {
+            val x = i * gap - offset
+            val sec = start + (x - left) * perPx
+            if (sec < 0 || sec > length) continue
+            val noise = abs((seed + i * 7919) * 31 % 97) / 97f
+            val h = height * (0.2f + 0.55f * noise)
             val color = when {
-                sec < start || sec > end -> Color.White.copy(alpha = 0.12f)
-                sec <= position -> Color.White
-                else -> Color.White.copy(alpha = 0.4f)
+                x < left || x > left + frame -> idle
+                sec <= position -> accent
+                else -> Color.White
             }
-            drawLine(color, Offset(x, (size.height - h) / 2), Offset(x, (size.height + h) / 2), 3.dp.toPx(), StrokeCap.Round)
+            drawLine(color, Offset(x, (height - h) / 2), Offset(x, (height + h) / 2), 3.5.dp.toPx(), StrokeCap.Round)
         }
-        listOf(start, end).forEach {
-            val x = it.toFloat() / length * size.width
-            drawLine(Accent, Offset(x, 0f), Offset(x, size.height), 4.dp.toPx(), StrokeCap.Round)
+        drawRoundRect(accent, Offset(left, 2.dp.toPx()), Size(frame, height - 4.dp.toPx()), CornerRadius(12.dp.toPx()), Stroke(3.dp.toPx()))
+    }
+    Canvas(
+        Modifier.fillMaxWidth().padding(horizontal = 6.dp).height(28.dp)
+            .pointerInput(length) {
+                detectTapGestures { moveTo(it.x / this.size.width * length - size / 2f); done() }
+            }
+            .pointerInput(length) {
+                detectHorizontalDragGestures(onDragEnd = { done() }) { pointer, _ ->
+                    pointer.consume()
+                    moveTo(pointer.position.x / this.size.width * length - size / 2f)
+                }
+            },
+    ) {
+        val y = this.size.height / 2
+        drawLine(track, Offset(0f, y), Offset(this.size.width, y), 6.dp.toPx(), StrokeCap.Round)
+        val a = start.toFloat() / length * this.size.width
+        val b = end.toFloat() / length * this.size.width
+        drawLine(accent, Offset(a, y), Offset(maxOf(b, a + 1f), y), 8.dp.toPx(), StrokeCap.Round)
+    }
+    Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+        listOf(15, 30, 60).filter { it <= length }.forEach {
+            FilterChip(clip == it, { resize(it) }, { Text("${it}s") })
         }
+        FilterChip(clip == length, { resize(length) }, { Text("Full") })
+    }
+    Row(Modifier.fillMaxWidth(), Arrangement.Center, Alignment.CenterVertically) {
+        FilledTonalButton({ resize(clip - 1) }) { Text("−1s") }
+        Text(time(clip), Modifier.padding(horizontal = 20.dp), fontWeight = FontWeight.Bold)
+        FilledTonalButton({ resize(clip + 1) }) { Text("+1s") }
     }
 }
