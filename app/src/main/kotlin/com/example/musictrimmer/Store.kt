@@ -1,9 +1,12 @@
 package com.example.musictrimmer
 
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.provider.DocumentsContract
+import android.provider.MediaStore
 import android.widget.Toast
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
@@ -57,7 +60,11 @@ object Store {
         private set
 
     private fun readFolderName(c: Context) {
-        val tree = folder(c) ?: return
+        val tree = folder(c)
+        if (tree == null) {
+            folderName = if (Build.VERSION.SDK_INT >= 29) DEFAULT_FOLDER else ""
+            return
+        }
         folderName = runCatching {
             val doc = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
             val column = arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
@@ -74,6 +81,44 @@ object Store {
         prefs(c).edit().putString("tree", uri.toString()).apply()
         readFolderName(c)
     }
+
+    /** Android 10+ can save to Music without asking for a folder. */
+    fun canDownload(c: Context) = Build.VERSION.SDK_INT >= 29 || folder(c) != null
+
+    fun useDefaultFolder(c: Context) {
+        prefs(c).edit().remove("tree").apply()
+        readFolderName(c)
+    }
+
+    private fun createTarget(c: Context, tree: Uri?, name: String): Uri {
+        if (tree != null) {
+            val parent = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
+            return DocumentsContract.createDocument(c.contentResolver, parent, "audio/mpeg", name)
+                ?: error("Folder refused the file")
+        }
+        check(Build.VERSION.SDK_INT >= 29) { "Choose a folder first" }
+        val values = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+            put(MediaStore.MediaColumns.MIME_TYPE, "audio/mpeg")
+            put(MediaStore.MediaColumns.RELATIVE_PATH, DEFAULT_FOLDER)
+            put(MediaStore.MediaColumns.IS_PENDING, 1)
+        }
+        val music = MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+        return c.contentResolver.insert(music, values) ?: error("Couldn't create the file")
+    }
+
+    /** Makes a finished MediaStore file visible to other apps. */
+    private fun publish(c: Context, uri: Uri) {
+        if (Build.VERSION.SDK_INT >= 29 && uri.authority == MediaStore.AUTHORITY) {
+            val values = ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }
+            c.contentResolver.update(uri, values, null, null)
+        }
+    }
+
+    private fun delete(c: Context, uri: Uri) = runCatching {
+        if (uri.authority == MediaStore.AUTHORITY) c.contentResolver.delete(uri, null, null) > 0
+        else DocumentsContract.deleteDocument(c.contentResolver, uri)
+    }.getOrDefault(false)
 
     fun load(c: Context) {
         if (loaded) return
@@ -113,7 +158,7 @@ object Store {
     }
 
     fun deleteFile(c: Context, item: Item) {
-        val ok = runCatching { DocumentsContract.deleteDocument(c.contentResolver, Uri.parse(item.uri)) }.getOrDefault(false)
+        val ok = delete(c, Uri.parse(item.uri))
         if (ok) remove(c, item) else Toast.makeText(c, "Couldn't delete the file", Toast.LENGTH_SHORT).show()
     }
 
@@ -130,7 +175,8 @@ object Store {
 
     private fun begin(context: Context, songId: String, name: String, thumb: String, start: Int, end: Int) {
         val c = context.applicationContext
-        val tree = folder(c) ?: return
+        if (!canDownload(c)) return
+        val tree = folder(c)
         val id = System.currentTimeMillis()
         val item = Item(id, name, "${time(start)} – ${time(end)}", "Starting", "", songId, thumb, start, end)
         items.add(0, item)
@@ -170,18 +216,13 @@ object Store {
                     withContext(Dispatchers.Main) { update { it.copy(state = "Saving") } }
                     trim(source, cut, start * 1_000_000L, end * 1_000_000L)
                     ensureActive()
-                    val parent = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
-                    val target = DocumentsContract.createDocument(
-                        c.contentResolver,
-                        parent,
-                        "audio/mpeg",
-                        "$name (${start}-${end}s).mp3",
-                    ) ?: error("Folder refused the file")
+                    val target = createTarget(c, tree, "$name (${start}-${end}s).mp3")
                     try {
                         c.contentResolver.openOutputStream(target)!!.use { out -> cut.inputStream().use { it.copyTo(out) } }
+                        publish(c, target)
                         ensureActive()
                     } catch (e: Exception) {
-                        runCatching { DocumentsContract.deleteDocument(c.contentResolver, target) }
+                        delete(c, target)
                         throw e
                     }
                     target
@@ -394,6 +435,7 @@ object Store {
         }
     }
 
+    const val DEFAULT_FOLDER = "Music/MusicTrimmer"
     private const val RANGE_DOWNLOADS = 4
     private const val MIN_RANGE_CHUNK_BYTES = 1024 * 1024L
     private val CONTENT_RANGE = Regex("bytes (\\d+)-(\\d+)/(\\d+)", RegexOption.IGNORE_CASE)

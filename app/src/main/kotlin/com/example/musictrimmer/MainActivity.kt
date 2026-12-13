@@ -6,6 +6,7 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.DocumentsContract
 import android.content.pm.PackageManager
 import android.util.LruCache
 import androidx.activity.ComponentActivity
@@ -125,15 +126,31 @@ private fun App() {
     val downloadList = rememberLazyListState()
     val box = remember { PlayerBox(context) }
     DisposableEffect(Unit) { onDispose { box.release() } }
+    val clips = remember { ClipPlayer(context) }
+    DisposableEffect(Unit) { onDispose { clips.stop() } }
+    // Only one of the preview and the saved clip plays at a time.
+    LaunchedEffect(clips.playing) {
+        if (clips.playing) {
+            box.player?.playWhenReady = false
+            paused = true
+        }
+    }
+    LaunchedEffect(page) { if (page != 1) clips.pause() }
+    // Stop when the playing clip is removed or deleted.
+    val gone = clips.item?.let { clip -> Store.items.none { it.id == clip.id } } == true
+    LaunchedEffect(gone) { if (gone) clips.stop() }
 
     val activity = context as? MainActivity
     DisposableEffect(activity) {
         activity?.onStopCallback = {
             box.player?.playWhenReady = false
             paused = true
+            clips.pause()
         }
         onDispose { activity?.onStopCallback = null }
     }
+
+    var folderSheet by remember { mutableStateOf(false) }
 
     fun startSelectedDownload(s: SongItem, from: Int, to: Int) {
         Store.download(context, s, from, to)
@@ -158,9 +175,15 @@ private fun App() {
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) {
         if (it != null) {
             Store.setFolder(context, it)
-            // The folder button on Downloads must not start a download.
+            folderSheet = false
+            // Changing the folder from Downloads must not start a download.
             if (page == 0) startDownload()
         }
+    }
+    if (folderSheet) {
+        // Open the system screen in Music, where a folder is allowed.
+        val music = DocumentsContract.buildDocumentUri("com.android.externalstorage.documents", "primary:Music")
+        FolderSheet({ picker.launch(music) }) { folderSheet = false }
     }
 
     LaunchedEffect(Unit) {
@@ -184,6 +207,7 @@ private fun App() {
         val s = song ?: return@LaunchedEffect
         try {
             box.play(Tube.resolve(s.id))
+            box.player?.playWhenReady = !paused
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -300,7 +324,7 @@ private fun App() {
                         }
                         Spacer(Modifier.width(6.dp))
                         FilledIconButton(
-                            { if (Store.folder(context) == null) picker.launch(null) else startDownload() },
+                            { if (Store.canDownload(context)) startDownload() else folderSheet = true },
                             Modifier.size(48.dp),
                             shape = inner,
                         ) { Icon(R.drawable.ic_download, "Download", MaterialTheme.colorScheme.onPrimary) }
@@ -314,7 +338,7 @@ private fun App() {
                 }
             }
         } else {
-            Downloads(downloadList, Modifier.weight(1f), { picker.launch(null) }) { page = 0 }
+            Downloads(downloadList, Modifier.weight(1f), clips, { folderSheet = true }) { page = 0 }
         }
         NavigationBar(containerColor = Bar, windowInsets = WindowInsets.navigationBarsIgnoringVisibility) {
             listOf("Search" to R.drawable.ic_search, "Downloads" to R.drawable.ic_download).forEachIndexed { i, (label, icon) ->

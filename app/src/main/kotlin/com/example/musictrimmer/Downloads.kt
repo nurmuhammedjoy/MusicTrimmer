@@ -29,7 +29,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
 @Composable
-fun Downloads(list: LazyListState, modifier: Modifier, onFolder: () -> Unit, onFind: () -> Unit) {
+fun Downloads(list: LazyListState, modifier: Modifier, player: ClipPlayer, onFolder: () -> Unit, onFind: () -> Unit) {
     val context = LocalContext.current
     val colors = MaterialTheme.colorScheme
     val items = Store.items
@@ -67,7 +67,7 @@ fun Downloads(list: LazyListState, modifier: Modifier, onFolder: () -> Unit, onF
             "Needs attention" to items.filter { it.failed },
             "Saved" to items.filter { !it.active && !it.failed },
         )
-        LazyColumn(state = list, contentPadding = PaddingValues(12.dp, 0.dp, 12.dp, 12.dp)) {
+        LazyColumn(state = list, modifier = Modifier.weight(1f), contentPadding = PaddingValues(12.dp, 0.dp, 12.dp, 12.dp)) {
             groups.forEach { (title, rows) ->
                 if (rows.isEmpty()) return@forEach
                 // A lone "Saved" header only repeats the page title.
@@ -82,23 +82,26 @@ fun Downloads(list: LazyListState, modifier: Modifier, onFolder: () -> Unit, onF
                         }
                     }
                 }
-                items(rows, key = { it.id }) { Clip(it, Modifier.animateItem().padding(bottom = 8.dp)) }
+                items(rows, key = { it.id }) { Clip(it, player, Modifier.animateItem().padding(bottom = 8.dp)) }
             }
         }
+        MiniPlayer(player)
     }
 }
 
 @Composable
-private fun Clip(item: Item, modifier: Modifier) {
+private fun Clip(item: Item, player: ClipPlayer, modifier: Modifier) {
     val context = LocalContext.current
     val colors = MaterialTheme.colorScheme
     var menu by remember { mutableStateOf(false) }
     var confirm by remember { mutableStateOf(false) }
     val saved = !item.active && !item.failed
+    val current = player.item?.id == item.id
+    val playing = current && player.playing
     Surface(
-        modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).clickable(enabled = saved) { open(context, item) },
+        modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).clickable(enabled = saved) { player.toggle(item) },
         shape = RoundedCornerShape(22.dp),
-        color = colors.surfaceContainerHigh,
+        color = if (current) colors.secondaryContainer else colors.surfaceContainerHigh,
     ) {
         Column(Modifier.padding(10.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -106,7 +109,12 @@ private fun Clip(item: Item, modifier: Modifier) {
                     Cover(item.thumb, 12.dp)
                     if (saved) {
                         Box(Modifier.size(28.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.55f)), Alignment.Center) {
-                            Icon(painterResource(R.drawable.ic_play), "Play", Modifier.size(18.dp), Color.White)
+                            Icon(
+                                painterResource(if (playing) R.drawable.ic_pause else R.drawable.ic_play),
+                                if (playing) "Pause" else "Play",
+                                Modifier.size(18.dp),
+                                Color.White,
+                            )
                         }
                     }
                 }
@@ -148,6 +156,7 @@ private fun Clip(item: Item, modifier: Modifier) {
                     Box {
                         IconButton({ menu = true }) { Glyph(R.drawable.ic_more, "More") }
                         DropdownMenu(menu, { menu = false }) {
+                            DropdownMenuItem({ Text("Open with…") }, { menu = false; player.pause(); open(context, item) })
                             DropdownMenuItem({ Text("Share") }, { menu = false; share(context, item) })
                             DropdownMenuItem({ Text("Remove from list") }, { menu = false; Store.remove(context, item) })
                             DropdownMenuItem({ Text("Delete file", color = colors.error) }, { menu = false; confirm = true })
